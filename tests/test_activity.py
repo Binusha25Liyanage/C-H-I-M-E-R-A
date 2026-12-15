@@ -92,7 +92,8 @@ class ActivityTest(unittest.TestCase):
         self.assertIn("2/3 reports", dl["title"])
         self.assertEqual(dl["status"], "warn")
         rep = next(e for e in ov["events"] if e["process"] == "reports")
-        self.assertEqual(rep["detail"], "SKU Report")
+        self.assertEqual(rep["detail"], "SKU Report · WhatsApp failed for 1 chat(s)")     # the failed chat shows on the run
+        self.assertEqual(rep["rerun"]["source"], "report")                                   # … with Resend
         wa = [e["status"] for e in ov["events"] if e["process"] == "whatsapp"]
         self.assertEqual(sorted(wa), ["fail", "ok"])
         self.assertEqual(ov["kpis"]["whatsapp_sent"], 1)

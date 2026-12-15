@@ -28,6 +28,16 @@ def main(argv=None):
     report_pipeline.init_schema()
     automation_store.init_schema()
     schedule_store.init_schema()
+    try:
+        import data_sync
+        data_sync.init_schema()
+    except Exception as e:
+        print(f"Data Sync: {e}")
+    try:
+        import itinerary_planner
+        itinerary_planner.init_schema()
+    except Exception as e:
+        print(f"Itinerary Update: {e}")
     if "--now" in argv:
         import sfa_automation
         r = sfa_automation.run_automation(trigger="cli")

@@ -58,6 +58,12 @@ class Api:
         rep_attendance.mark_interrupted()
         sequence_store.mark_interrupted()
         whatsapp_sender.init_schema()
+        import data_sync
+        data_sync.init_schema()
+        data_sync.mark_interrupted()
+        import itinerary_planner
+        itinerary_planner.init_schema()
+        itinerary_planner.mark_interrupted()
         # IMPORTANT: anything that is not an API method must start with "_".
         # pywebview walks every public attribute of this object to build
         # window.pywebview.api — walking into the native window or the
@@ -105,6 +111,32 @@ class Api:
                      "problem": (d.get("problems") or [""])[0]} for d in LS.list_distributors()]
         except Exception:
             return []
+
+    # ----- Review SFA entries before building (Settings › Report Rules)
+    def entry_review_needed(self, day, kinds):
+        import entry_review
+        need, why = entry_review.needs_review(day, kinds or [])
+        return {"need": need, "why": why, "mode": entry_review.mode()}
+
+    def get_entry_review(self, day, kinds):
+        import entry_review
+        return entry_review.entries(day, kinds or [])
+
+    def submit_entry_review(self, day, rows, request_id=None, kinds=None):
+        """Unticked rows are left out of the day's reports (nothing is deleted). request_id: an automatic run
+        waiting for this review — it goes on building."""
+        import entry_review
+        entry_review.save(day, rows or [])
+        if request_id:
+            entry_review.finish_request(int(request_id), "done", "Reviewed.")
+        else:
+            entry_review.mark_done_for_day(day, kinds or [])
+        n, msg = entry_review.summary(day)
+        return {"ok": True, "left_out": n, "message": msg or "All entries will be used."}
+
+    def waiting_entry_reviews(self):
+        import entry_review
+        return entry_review.waiting()
 
     # ----- Auto add loadings: territories SFA suggested nothing for
     def list_loading_holds(self):
@@ -480,7 +512,27 @@ class Api:
         today = _d.today().isoformat()
         s["approved_today"] = report_pipeline.approved_on(today)
         s["approved_kinds_today"] = [k for k in report_pipeline.REPORT_KINDS if report_pipeline.approved_on(today, [k])]
+        s["known_territories"] = self._report_territories()
         return s
+
+    def _report_territories(self):
+        """Territories seen in SFA data (last 60 days) and in manager groups — the picker for 'Leave out'."""
+        from datetime import date as _d, timedelta as _td
+        since = (_d.today() - _td(days=60)).isoformat()
+        names = set()
+        conn = db.get_connection()
+        try:
+            for sql in ("SELECT DISTINCT territory FROM sfa_bills WHERE bill_date >= ?",
+                        "SELECT DISTINCT territory FROM sfa_sku_lines WHERE line_date >= ?"):
+                try:
+                    names.update(r[0] for r in conn.execute(sql, (since,)) if r[0])
+                except Exception:
+                    pass
+        finally:
+            conn.close()
+        for terrs in sfa_store.get_groups().values():
+            names.update(t for t, _m in terrs)
+        return sorted(names, key=str.lower)
 
     def save_report_settings(self, values):
         ok, message = sfa_store.save_settings(values or {})
@@ -610,6 +662,11 @@ class Api:
         if not ok:
             return {"ok": False, "message": message}
         after = automation_store.get_automation_settings()
+        try:
+            import browser_timeouts
+            browser_timeouts.settings(fresh=True)        # new wait times apply to the next browser step
+        except Exception:
+            pass
         task_keys = ("paused", "use_task_scheduler")
         sync = None
         if os.name == "nt" and (after["use_task_scheduler"] == "1" or before["use_task_scheduler"] == "1") \
@@ -675,6 +732,7 @@ class Api:
             "task_times": scheduler.wanted_task_times(),
             "is_windows": os.name == "nt",
             "distributors": self._distributors_brief(),
+            "sync_items": self._sync_items_brief(),
             "profiles": [{"id": p["id"], "name": p["name"], "enabled": p["enabled"]}
                          for p in automation_store.list_profiles()],
             "fires": fires[:30],
@@ -703,6 +761,25 @@ class Api:
             return {"ok": False, "message": "That job no longer exists."}
         import sfa_automation
         day = date.today() - timedelta(days=1 if job["options"].get("report_day") == "yesterday" else 0)
+        is_report = job["job_type"] == "sfa_downloads" or schedule_store.JOB_TYPES.get(job["job_type"], {}).get("report")
+        if job["job_type"] == "master_sync":
+            import data_sync
+            return {**data_sync.start_background(job["options"].get("items") or None, trigger="manual"),
+                    "open": "data-sync", "title": "Data Sync"}
+        if is_report:
+            import data_sync
+            st = data_sync.settings()
+            if st["before"] and st["before_items"]:     # same as its schedule: Data Sync first, then the report
+                import threading
+                import lanes
+                busy = lanes.busy_message("reports")
+                if busy:
+                    return {"ok": False, "message": busy}
+                threading.Thread(target=scheduler._run_job, args=(job, "", "manual"), daemon=True,
+                                 name="chimera-run-now").start()
+                return {"ok": True, "open": "running",
+                        "message": "Started — Data Sync first (Data Sync › Before scheduled reports), then the report. "
+                                   "Follow both in Running now."}
         if schedule_store.JOB_TYPES.get(job["job_type"], {}).get("report"):
             kind, ids, missing = schedule_store.report_job_plan(job)
             if missing or not ids:
@@ -735,6 +812,263 @@ class Api:
         return sfa_automation.start_background(report_date=day.isoformat(), trigger="manual",
                                                profile_ids=job["options"].get("profile_ids") or None,
                                                report_kinds=job["options"].get("report_kinds") or None)
+
+    def _job_report_kinds(self, job):
+        rk = schedule_store.JOB_TYPES.get(job["job_type"], {}).get("report")
+        if rk:
+            return [rk]
+        if job["job_type"] == "sfa_downloads":
+            return [k for k in (job["options"].get("report_kinds") or automation_store.get_automation_settings()
+                                 .get("generate_list") or report_pipeline.REPORT_KINDS) if k in report_pipeline.REPORT_KINDS]
+        return []
+
+    def rebuild_job_reports(self, job_id, fresh=False):
+        """Schedules › Rebuild & preview: builds a report job's reports again and opens them for approval
+        (Approve & send to WhatsApp / Save only / Discard). fresh=False: from the data already downloaded (fast,
+        SFA isn't opened). fresh=True: downloads from SFA first, then the preview opens when the run ends."""
+        from datetime import date, timedelta
+        job = schedule_store.get_job(int(job_id))
+        if not job:
+            return {"ok": False, "message": "That job no longer exists."}
+        if job["job_type"] == "rep_attendance":          # its images again, then its own review & send pop-up
+            import rep_attendance_automation as RA
+            today = date.today().isoformat()
+            if fresh:
+                return {**RA.start_background(trigger="manual", review=True, send=True), "fresh": True,
+                        "open": "rep-attendance", "report_date": today}
+            r = RA.rebuild(today)
+            if not r.get("ok"):
+                return {**r, "message": r["message"] + " Try “Download fresh from SFA first”."}
+            return {**r, "kind": "rep_attendance", "report_date": today}
+        if not schedule_store.JOB_TYPES.get(job["job_type"], {}).get("whatsapp"):
+            return {"ok": False, "message": "This job doesn't send reports to WhatsApp."}
+        kinds = self._job_report_kinds(job)
+        if not kinds:
+            return {"ok": False, "message": "This job doesn't build reports."}
+        day = (date.today() - timedelta(days=1 if job["options"].get("report_day") == "yesterday" else 0)).isoformat()
+        import sfa_automation
+        if fresh:
+            if job["job_type"] == "sfa_downloads":
+                ids = job["options"].get("profile_ids") or None
+            else:
+                _k, ids, missing = schedule_store.report_job_plan(job)
+                if missing or not ids:
+                    import sfa_store
+                    return {"ok": False, "message": "No enabled download for: "
+                            + ", ".join(sfa_store.DATASET_LABELS[m] for m in missing) + " — turn it on in Report Downloads."}
+            r = sfa_automation.start_background(report_date=day, trigger="manual", profile_ids=ids, report_kinds=kinds,
+                                                review=True)
+            return {**r, "fresh": True, "report_date": day}
+        import lanes
+        busy = lanes.busy_message("reports")
+        if busy:
+            return {"ok": False, "message": busy + " Wait for it to finish, then rebuild."}
+        new = report_pipeline.run_reports(day, kinds=kinds, trigger="manual", review=True)
+        built = [x for x in new.get("reports", []) if x.get("ok")]
+        why = [f"{x.get('label') or x.get('kind')}: {x.get('reason')}" for x in new.get("reports", []) if not x.get("ok")]
+        if not built or not new.get("run_id"):
+            return {"ok": False, "report_date": day,
+                    "message": f"Nothing could be built for {day} from the data already downloaded"
+                               + (" — " + "; ".join(why) if why else ".") + " Try “Download fresh from SFA first”."}
+        return {"ok": True, "run_id": new["run_id"], "report_date": day, "skipped": why,
+                "message": f"Built {', '.join(x.get('label') or x['kind'] for x in built)} for {day}."}
+
+    # ------------------------------------------------------------------ Data Sync
+    def _sync_items_brief(self):
+        try:
+            import data_sync
+            return [{"key": i["key"], "label": i["label"], "enabled": i["enabled"], "builtin": i["builtin"]}
+                    for i in data_sync.items()]
+        except Exception:
+            return []
+
+    def get_data_sync(self):
+        import data_sync
+        st = data_sync.settings()
+        return {"ok": True, "items": data_sync.items(), "settings": st, "live": data_sync.LIVE.snapshot(),
+                "history": data_sync.history(25), "step_labels": data_sync.STEP_LABELS}
+
+    def start_data_sync(self, keys=None, show_browser=False):
+        import data_sync
+        return data_sync.start_background(list(keys) if keys else None, trigger="manual",
+                                          headless=False if show_browser else None)
+
+    def stop_data_sync(self):
+        import data_sync
+        was = data_sync.force_stop()
+        return {"ok": True, "message": "Stopped." if was else "Data Sync wasn't running."}
+
+    # ---------------- Itinerary Update (planner sheets -> SFA itineraries) ----------------
+    def get_itinerary_update(self):
+        import itinerary_planner as IP
+        import itinerary_update as IU
+        import sequence_store as SS
+        from datetime import date as _date
+        st = IU.settings()
+        today = _date.today()
+        nxt = (today.year + (today.month == 12), today.month % 12 + 1)
+        return {"ok": True, "plans": IP.list_plans(), "live": IU.LIVE.snapshot(), "runs": IP.list_runs(15),
+                "settings": {k: st[k] for k in ("dry_run", "approve", "model", "template_url", "template_create_url",
+                                                 "create_url", "approval_url")},
+                "key": IP.key_info(), "routes": SS.routes_info(), "territories": IP.known_territories(),
+                "next_month": {"year": nxt[0], "month": nxt[1]}, "step_labels": IU.STEP_LABELS,
+                "type_names": IP.TYPE_NAMES}
+
+    def add_planner_files(self):
+        import itinerary_planner as IP
+        import itinerary_update as IU
+        window = self._window()
+        if window is None:
+            return {"ok": False, "message": "Window not ready."}
+        paths = window.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=True, file_types=(
+            "Planner sheets (*.jpg;*.jpeg;*.png;*.webp;*.pdf;*.xlsx;*.xlsm)", "All files (*.*)"))
+        if not paths:
+            return {"ok": False, "message": "No file selected."}
+        res = IP.add_files(list(paths) if isinstance(paths, (list, tuple)) else [paths], model=IU.settings()["model"])
+        return {"ok": any(r["ok"] for r in res), "results": res}
+
+    def get_planner(self, plan_id):
+        import itinerary_planner as IP
+        p = IP.get_plan(int(plan_id))
+        if not p:
+            return {"ok": False, "message": "That sheet no longer exists."}
+        return {"ok": True, "plan": p, "problems": IP.problems(p), "routes": IP.routes_for(p["territory"]),
+                "territories": IP.known_territories(), "people": IP.territory_people(p["territory"]),
+                "image": self._planner_image(p["file_path"])}
+
+    def _planner_image(self, path):
+        """A smaller copy of the sheet photo for the review screen (PDF / Excel: none)."""
+        import base64
+        import io
+        if not path or os.path.splitext(path)[1].lower() not in (".jpg", ".jpeg", ".png", ".webp"):
+            return ""
+        try:
+            from PIL import Image, ImageOps
+            with Image.open(path) as im:
+                im = ImageOps.exif_transpose(im).convert("RGB")
+                im.thumbnail((1400, 1400))
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=82)
+            return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+        except Exception:
+            return ""
+
+    def planner_routes(self, territory):
+        import itinerary_planner as IP
+        return {"ok": True, "routes": IP.routes_for(territory or ""), "people": IP.territory_people(territory or "")}
+
+    def save_planner(self, plan_id, values):
+        import itinerary_planner as IP
+        ok, msg = IP.update_plan(int(plan_id), values or {})
+        p = IP.get_plan(int(plan_id))
+        return {"ok": ok, "message": msg, "plan": p, "problems": IP.problems(p) if p else []}
+
+    def approve_planner(self, plan_id):
+        import itinerary_planner as IP
+        ok, msg = IP.approve(int(plan_id))
+        return {"ok": ok, "message": msg}
+
+    def discard_planner(self, plan_id):
+        import itinerary_planner as IP
+        ok, msg = IP.discard(int(plan_id))
+        return {"ok": ok, "message": msg}
+
+    def get_month_template(self, year, month):
+        import itinerary_planner as IP
+        return {"ok": True, "template": IP.get_template(int(year), int(month))}
+
+    def save_month_template(self, year, month, days):
+        import itinerary_planner as IP
+        ok, msg = IP.save_template(int(year), int(month), days or {})
+        return {"ok": ok, "message": msg}
+
+    def start_itinerary_update(self, plan_ids=None, show_browser=False):
+        import itinerary_update as IU
+        return IU.start_background(plan_ids=[int(x) for x in plan_ids] if plan_ids else None, trigger="manual",
+                                   headless=False if show_browser else None)
+
+    def stop_itinerary_update(self):
+        import itinerary_update as IU
+        was = IU.force_stop()
+        return {"ok": True, "message": "Stopped." if was else "Itinerary Update wasn't running."}
+
+    def save_itinerary_settings(self, values):
+        v = values or {}
+        out = {}
+        for k in ("dry_run", "approve"):
+            if k in v:
+                out["ip_" + k] = "1" if v[k] else "0"
+        for k in ("model", "template_url", "template_create_url", "create_url", "approval_url"):
+            if k in v and str(v[k]).strip():
+                val = str(v[k]).strip()
+                if k.endswith("url") and not val.startswith(("http://", "https://")):
+                    return {"ok": False, "message": f"'{val}' isn't a web address."}
+                out["ip_" + k] = val
+        ok, msg = automation_store.save_automation_settings(out)
+        return {"ok": ok, "message": "Saved." if ok else msg}
+
+    def save_claude_key(self, key):
+        import itinerary_planner as IP
+        ok, msg = IP.save_key(key)
+        return {"ok": ok, "message": msg, "key": IP.key_info()}
+
+    def save_planner_template(self, year=None, month=None, territory=""):
+        import itinerary_planner as IP
+        window = self._window()
+        if window is None:
+            return {"ok": False, "message": "Window not ready."}
+        y = int(year) if year else None
+        m = int(month) if month else None
+        name = f"Route_wise_Target_Planner_{(IP.MONTHS[m - 1].title() + '_' + str(y)) if y and m else 'template'}.xlsx"
+        path = window.create_file_dialog(webview.SAVE_DIALOG, save_filename=name,
+                                         file_types=("Excel files (*.xlsx)",))
+        if not path:
+            return {"ok": False, "message": "Not saved."}
+        path = path[0] if isinstance(path, (list, tuple)) else path
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        p = IP.territory_people(territory) if territory else {"rep": "", "distributor": ""}
+        IP.make_template(path, y, m, territory or "", p["rep"], p["distributor"])
+        return {"ok": True, "message": f"Saved {os.path.basename(path)}.", "path": path}
+
+    def get_itinerary_run_log(self, run_id):
+        import itinerary_planner as IP
+        return {"ok": True, "text": IP.run_log(int(run_id))}
+
+    def save_sync_item(self, data):
+        import data_sync
+        return data_sync.save_custom(data or {})
+
+    def delete_sync_item(self, item_id):
+        import data_sync
+        return data_sync.delete_custom(int(item_id))
+
+    def get_sync_rows(self, item_id, limit=200):
+        import data_sync
+        it = data_sync.get_custom(int(item_id))
+        if not it:
+            return {"ok": False, "message": "That sync item no longer exists."}
+        cols, rows = data_sync.rows(int(item_id), limit=int(limit))
+        return {"ok": True, "name": it["name"], "columns": cols, "rows": rows, "total": it["row_count"],
+                "synced_at": it["synced_at"]}
+
+    def save_sync_settings(self, data):
+        d = data or {}
+        vals = {}
+        if "before" in d:
+            vals["sync_before_reports"] = "1" if d["before"] else "0"
+        if "items" in d:
+            vals["sync_before_items"] = ",".join(str(k) for k in d["items"] or [])
+        if "fresh_min" in d:
+            vals["sync_fresh_min"] = str(d["fresh_min"])
+        if "fail_action" in d:
+            vals["sync_fail_action"] = str(d["fail_action"])
+        ok, msg = automation_store.save_automation_settings(vals)
+        return {"ok": ok, "message": "Saved." if ok else msg}
+
+    def get_sync_run_log(self, run_id):
+        import data_sync
+        return {"ok": True, "text": data_sync.run_log(int(run_id)) or "No log."}
 
     def add_holidays(self, text):
         n, problems = schedule_store.add_holidays(text or "")
@@ -1353,9 +1687,58 @@ class Api:
     def get_activity_detail(self, source, ref_id):
         import activity
         try:
-            return {"ok": True, "text": activity.detail(source, ref_id) or "No further details were recorded."}
+            return {"ok": True, "text": activity.detail(source, ref_id) or "No further details were recorded.",
+                    "files": activity.detail_files(source, ref_id)}
         except Exception as e:
             return {"ok": False, "message": str(e)}
+
+    def rerun_activity(self, source, ref_id):
+        """Activity Monitor › Resend / Run again for one row. SFA writes (loadings, outlets) are never redone
+        from here — those rows open their own screen instead."""
+        import activity
+        import whatsapp_sender
+        rid = int(ref_id)
+        try:
+            if source == "whatsapp":
+                return whatsapp_sender.resend([rid])
+            if source == "report":
+                ids = activity.failed_deliveries(run_id=rid)
+                if not ids:
+                    return {"ok": False, "message": "Every chat for this report run has been sent already."}
+                return whatsapp_sender.resend(ids)
+            if source in ("report_redo", "automation"):
+                table = "report_runs" if source == "report_redo" else "automation_runs"
+                conn = db.get_connection()
+                row = conn.execute(f"SELECT report_date FROM {table} WHERE id=?", (rid,)).fetchone()
+                conn.close()
+                if not row:
+                    return {"ok": False, "message": "That run no longer exists."}
+                r = self.start_automation_run(report_date=row[0])
+                return {**r, "open": "automation"} if isinstance(r, dict) else r
+            if source == "schedule":
+                return self.run_schedule_job_now(rid)
+            if source == "attendance":
+                return {**self.send_rep_attendance(rid), "open": "rep-attendance"}
+            if source == "datasync":
+                import data_sync
+                conn = db.get_connection()
+                row = conn.execute("SELECT item_key FROM sync_runs WHERE id=?", (rid,)).fetchone()
+                conn.close()
+                if not row:
+                    return {"ok": False, "message": "That sync no longer exists."}
+                return {**data_sync.start_background([row[0]], trigger="manual"), "open": "data-sync"}
+        except Exception as e:
+            return {"ok": False, "message": f"Couldn't start it again: {e}"}
+        return {"ok": False, "message": "This can't be run again from the Activity Monitor."}
+
+    def resend_failed_whatsapp(self, date_from=None, date_to=None):
+        """Retry all: every report delivery in the period that failed and wasn't resent successfully."""
+        import activity
+        import whatsapp_sender
+        ids = activity.failed_deliveries(date_from, date_to)
+        if not ids:
+            return {"ok": False, "message": "No failed WhatsApp report deliveries in this period."}
+        return whatsapp_sender.resend(ids)
 
     def export_activity(self, date_from=None, date_to=None, process="all", search=""):
         import activity
@@ -1388,8 +1771,10 @@ class Api:
                              "add_loading_for": settings.get("add_loading_for", "Today"),
                              "add_loading_company": settings.get("add_loading_company", ""),
                              "add_loading_dry_run": settings.get("add_loading_dry_run", "1")},
-                "jobs": [{"id": j["id"], "name": j["name"], "summary": j["summary"], "enabled": j["enabled"]}
-                         for j in schedule_store.list_jobs() if j["job_type"] == "loadings"],
+                "jobs": [{"id": j["id"], "name": j["name"], "summary": j["summary"], "enabled": j["enabled"],
+                          "job_type": j["job_type"], "after": (j.get("options") or {}).get("after", "")}
+                         for j in schedule_store.list_jobs() if j["job_type"] in ("loadings", "auto_loadings")],
+                "always_ask": automation_store.get_automation_settings().get("loadings_always_ask", "0"),
                 "sync_jobs": [{"id": j["id"], "name": j["name"], "summary": j["summary"], "enabled": j["enabled"],
                                }
                               for j in schedule_store.list_jobs() if j["job_type"] == "distributors"],

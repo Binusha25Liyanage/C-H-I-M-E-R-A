@@ -38,9 +38,12 @@ import uuid
 from datetime import date, datetime
 
 import automation_store as AS
+import browser_timeouts
 import sfa_config
 import sfa_exports as X
 import sfa_store
+
+browser_timeouts.install()      # every SFA browser waits as long as Settings › Network & Data says
 
 STEPS = ["login", "open", "filters", "search", "export", "validate", "import"]
 STEP_LABELS = {"login": "Log in", "open": "Open", "filters": "Filters", "search": "Search",
@@ -356,6 +359,42 @@ async def _save_session(page):
         await page.context.storage_state(path=p)
     except Exception:
         pass
+
+
+def _review_entries(report_date, kinds, trigger):
+    """Settings › Report Rules › Review SFA entries: wait for you to untick faulty entries before building.
+    Returns None to go on and build, or a 'not built' result if the run was stopped while waiting."""
+    try:
+        import entry_review
+        need, why = entry_review.needs_review(report_date, kinds)
+    except Exception as e:
+        LIVE.log(f"Review entries skipped: {e}", level="warn")
+        return None
+    if need:
+        rid = entry_review.request(report_date, kinds, trigger)
+        LIVE.set(phase="review", entry_review={"id": rid, "day": report_date, "kinds": list(kinds)})
+        limit = (entry_review.WAIT_SCHEDULED_S if trigger == "scheduled" else entry_review.WAIT_MANUAL_S) // 60
+        LIVE.log(f"Review entries — {why} Waiting for your approval: press “Review entries” to untick any faulty "
+                 f"entries (not answered in {limit} min = build with everything not already left out).", level="warn")
+        try:
+            import desktop_notify
+            desktop_notify.event("approval", "reports", "Review SFA entries before building",
+                                 f"{why} Untick any faulty entries, then build.", action="automation",
+                                 tag=f"entry-review-{rid}")
+        except Exception:
+            pass
+        st = entry_review.wait_for(rid, trigger, cancelled=LIVE.cancelled)
+        LIVE.set(entry_review=None, phase="generating")
+        if st == "cancelled":
+            LIVE.log("Stopped while waiting for the entry review — no reports built.", level="warn")
+            return {"ok": False, "status": "cancelled", "reports": [], "message": "Stopped during the entry review."}
+        LIVE.log("Entry review done — building." if st == "done" else
+                 "Entry review not answered in time — building with every entry not already left out.",
+                 level="info" if st == "done" else "warn")
+    n, msg = entry_review.summary(report_date)
+    if n:
+        LIVE.log(msg + " (Review entries — nothing is deleted.)")
+    return None
 
 
 def forget_session():
@@ -1194,8 +1233,10 @@ def run_automation(report_date=None, profile_ids=None, trigger="manual", slot=No
                     LIVE.log(f"Schedule: the {slot} run is set to "
                              + ("'Ask me first' — the reports wait for your approval." if review
                                 else "send automatically — no approval needed."))
-                report_run = report_pipeline.run_reports(report_date, kinds=kinds, trigger=trigger, style=style,
-                                                         review=review)
+                report_run = _review_entries(report_date, kinds, trigger)    # optional: you untick faulty entries
+                if report_run is None:
+                    report_run = report_pipeline.run_reports(report_date, kinds=kinds, trigger=trigger, style=style,
+                                                             review=review)
                 for r in report_run["reports"]:
                     r.pop("trace", None)
                     LIVE.log(f"{r['label']}: {'OK' if r['ok'] else r.get('reason')}",

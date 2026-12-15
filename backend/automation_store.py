@@ -53,6 +53,14 @@ DEFAULT_AUTOMATION = {
     "generate_kinds": "sku,pivot,hourly",
     "use_task_scheduler": "0",
     "page_timeout_seconds": "60",
+    "wait_factor": "1",                  # every browser wait × this (Settings › Network & Data › Wait times)
+    "timeout_retries": "1",              # a page load / wait that runs out is tried again (twice as long)
+    "wa_upload_wait_s": "300",           # WhatsApp: how long to wait for images to finish uploading
+    "wa_attempts": "3",                  # WhatsApp: tries per chat (failed chats are tried again after the others)
+    "sync_before_reports": "1",          # Data Sync: sync these items before every scheduled report job
+    "sync_before_items": "distributors,routes",
+    "sync_fresh_min": "30",              # … unless the item synced fine in the last N minutes (0 = always)
+    "sync_fail_action": "continue",      # a sync failed: continue (build the report with the last data) | stop
     "wa_auto_send": "0",                 # send to WhatsApp automatically once reports are saved
     "wa_show_browser": "1",              # show the WhatsApp Web window while sending
     "wa_style": "classic",               # which output style's images to send when 'both' are built
@@ -82,6 +90,14 @@ DEFAULT_AUTOMATION = {
     "ou_routes_url": "https://lakmee.salespro.lk/it/level-seven",         # SFA View Route (active route list)
     "seq_need_approval": "1",            # rep sheets: show the preview and wait for approval before saving in SFA
     "seq_dry_run": "1",                  # rep sheets: open every outlet but don't press UPDATE (switch off after testing)
+    "ip_dry_run": "1",                   # Itinerary Update: fill everything in SFA but don't press SAVE (switch off after testing)
+    "ip_approve": "1",                   #   approve the new itinerary in SFA's Itinerary Approval after saving it
+    "ip_model": "claude-sonnet-5-5",     #   Claude model that reads handwritten planner sheets
+    "ip_template_url": "https://lakmee.salespro.lk/it/month-template",              # View Month Template
+    "ip_template_create_url": "https://lakmee.salespro.lk/it/month-template/create",  # Add Month Template
+    "ip_create_url": "https://lakmee.salespro.lk/it/month-itinerary/create",        # Add SR Individual Itinerary
+    "ip_approval_url": "https://lakmee.salespro.lk/it/Itinerary/Approval/index",    # Itinerary Approval
+    "auto_itinerary_update": "1",        #   Schedules › Automations switch for the job type
     "att_url": "https://lakmee.salespro.lk/it/repattendancereport2",   # SFA REP ATTENDANCE REPORT
     "att_style": "both",                 # rep attendance images: classic | professional | both (built)
     "att_send_style": "classic",         #   the look sent to WhatsApp when both are built
@@ -480,7 +496,7 @@ def save_automation_settings(values):
         elif k in ("paused", "side_by_side", "auto_add_loadings", "headless", "use_task_scheduler", "wa_auto_send", "wa_show_browser", "data_saver",
                    "auto_sfa_downloads", "auto_build_reports", "auto_master_sync", "auto_visit_state", "auto_sequence",
                    "auto_loadings", "auto_outlet_updates", "auto_distributor_sync", "add_loading_dry_run",
-                   "seq_need_approval", "seq_dry_run", "notify_desktop", "notify_started", "notify_approval",
+                   "seq_need_approval", "seq_dry_run", "ip_dry_run", "ip_approve", "auto_itinerary_update", "notify_desktop", "notify_started", "notify_approval",
                    "notify_finished", "notify_failed", "att_send_pdf", "auto_rep_attendance", "att_by_manager"):
             v = "1" if v.lower() in ("1", "true", "on", "yes") else "0"
         elif k in LOOK_CHOICES:
@@ -557,6 +573,36 @@ def save_automation_settings(values):
         elif k == "page_timeout_seconds":
             if not v.isdigit() or not 15 <= int(v) <= 600:
                 return False, "Page timeout must be between 15 and 600 seconds."
+        elif k == "wait_factor":
+            try:
+                f = float(v)
+            except ValueError:
+                return False, "Wait longer must be a number from 1 to 4."
+            if not 1 <= f <= 4:
+                return False, "Wait longer must be from 1× to 4×."
+            v = f"{f:g}"
+        elif k == "timeout_retries":
+            if not v.isdigit() or not 0 <= int(v) <= 3:
+                return False, "Tries again after a timeout must be 0 to 3."
+        elif k == "wa_upload_wait_s":
+            if not v.isdigit() or not 60 <= int(v) <= 1800:
+                return False, "The WhatsApp upload wait must be 60 to 1800 seconds (30 minutes)."
+        elif k == "wa_attempts":
+            if not v.isdigit() or not 1 <= int(v) <= 4:
+                return False, "WhatsApp tries per chat must be 1 to 4."
+        elif k == "sync_before_reports":
+            v = "1" if v in ("1", "true", "on") else "0"
+        elif k == "sync_before_items":
+            keys = [x.strip() for x in v.split(",") if x.strip()]
+            if any(not re.match(r"^(distributors|routes|c\d+)$", x) for x in keys):
+                return False, "Unknown Data Sync item."
+            v = ",".join(dict.fromkeys(keys))
+        elif k == "sync_fresh_min":
+            if not v.isdigit() or not 0 <= int(v) <= 720:
+                return False, "'Skip an item synced in the last … minutes' must be 0 to 720."
+        elif k == "sync_fail_action":
+            if v not in ("continue", "stop"):
+                return False, "If a sync fails: build the report anyway, or don't build it."
         elif k == "generate_kinds":
             items = v if isinstance(v, list) else [x for x in v.split(",") if x]
             bad = [x for x in items if x not in ("early", "sku", "pivot", "hourly")]
@@ -649,9 +695,9 @@ def mark_interrupted_runs():
 # ---------------------------------------------------------------------------
 # Cross-process lock
 # ---------------------------------------------------------------------------
-LANES = ("reports", "loadings", "attendance", "outlets")
+LANES = ("reports", "loadings", "attendance", "outlets", "data")
 LANE_LABELS = {"reports": "report download", "loadings": "loadings", "attendance": "rep attendance",
-               "outlets": "outlet updates / itinerary"}
+               "outlets": "outlet updates / itinerary", "data": "Data Sync"}
 
 
 def side_by_side():

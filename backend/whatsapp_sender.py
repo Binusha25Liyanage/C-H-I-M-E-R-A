@@ -28,11 +28,14 @@ import os
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import automation_store as AS
+import browser_timeouts as BT
 import db
 import report_pipeline
+
+BT.install()
 
 WA_URL = os.environ.get("CHIMERA_WA_URL", "https://web.whatsapp.com/")
 PROFILE_DIR = os.path.join(os.path.expanduser("~"), "Chimera", "whatsapp_profile")
@@ -51,9 +54,20 @@ SEL_CAPTION = ("div[contenteditable='true'][aria-label*='caption' i], "
                "div[contenteditable='true'][aria-placeholder*='caption' i]")
 SEL_SEND = ("[aria-label='Send'], span[data-icon='send'], span[data-icon='wds-ic-send-filled'], "
             "div[role='button'][aria-label='Send']")
-SEL_PENDING = "#main span[data-icon='msg-time']"
-SEL_PENDING_ANY = "span[data-icon='msg-time']"            # the clock in the open chat OR in the chat list
-SEL_FAILED = "#main span[data-icon='msg-error'], #main span[data-icon='error'], #main span[data-icon='failed']"
+# The "still sending" clock. WhatsApp draws it with different icon names in different places (msg-time on the
+# message itself, status-time on the chat-list preview) and sometimes with a prefix; the "Pending" label is the
+# same clock read out for screen readers. All of them count — missing one is what closed WhatsApp too early.
+_CLOCK = ("[data-icon$='msg-time']", "[data-icon$='status-time']", "span[aria-label*='Pending' i]")
+SEL_PENDING = ", ".join("#main " + c for c in _CLOCK)                      # in the open chat
+SEL_PENDING_LIST = ", ".join("#pane-side " + c for c in _CLOCK)            # in the chat list
+SEL_PENDING_ANY = ", ".join(_CLOCK)                                        # anywhere on the page
+SEL_FAILED = ("#main [data-icon$='msg-error'], #main span[data-icon='error'], #main span[data-icon='failed'], "
+              "#main span[aria-label*='Failed' i]")
+_LIST_CLOCKS_JS = """(sel) => [...document.querySelectorAll(sel)].map(ic => {
+  const row = ic.closest("[role='listitem'], [role='row'], [role='gridcell']") || ic.parentElement;
+  const t = row && row.querySelector("span[title]");
+  return t ? (t.getAttribute('title') || '').trim() : '';
+})"""
 
 
 def _reloaded(e):
@@ -69,7 +83,7 @@ async def _after_reload(page, why=""):
         await page.wait_for_load_state("domcontentloaded", timeout=60000)
     except Exception:
         pass
-    if await _state(page, 150) != "ready":
+    if await _state(page, BT.seconds(150)) != "ready":
         raise WAError("WhatsApp Web reloaded itself and didn't come back.")
 
 
@@ -113,6 +127,13 @@ def init_schema():
         conn.execute("ALTER TABLE wa_rules ADD COLUMN orientation TEXT NOT NULL DEFAULT 'portrait'")
     if "pre_message" not in cols:  # text sent to the chat right before its reports ('' = none)
         conn.execute("ALTER TABLE wa_rules ADD COLUMN pre_message TEXT NOT NULL DEFAULT ''")
+    dcols = {r[1] for r in conn.execute("PRAGMA table_info(wa_deliveries)")}
+    if "detail" not in dcols:      # JSON: every try, its steps with times, screenshots, page details
+        conn.execute("ALTER TABLE wa_deliveries ADD COLUMN detail TEXT")
+    if "planned" not in dcols:     # files that should have gone to the chat
+        conn.execute("ALTER TABLE wa_deliveries ADD COLUMN planned INTEGER")
+    if "retry_of" not in dcols:    # a resend from the Activity Monitor: the failed delivery it repeats
+        conn.execute("ALTER TABLE wa_deliveries ADD COLUMN retry_of INTEGER")
     conn.commit()
     conn.close()
 
@@ -203,13 +224,80 @@ def delete_rule(rid):
     conn.close()
 
 
-def _log_delivery(run_id, chat, files, status, message):
+def _log_delivery(run_id, chat, files, status, message, detail=None, planned=None, retry_of=None):
     conn = db.get_connection()
-    conn.execute("""INSERT INTO wa_deliveries (report_run_id, chat_name, files, status, message, sent_at)
-                    VALUES (?, ?, ?, ?, ?, ?)""",
-                 (run_id, chat, files, status, message, datetime.now().isoformat(timespec="seconds")))
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(wa_deliveries)")}
+    if "detail" in cols:
+        cur = conn.execute("""INSERT INTO wa_deliveries (report_run_id, chat_name, files, status, message, sent_at,
+                                                         detail, planned, retry_of)
+                              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                           (run_id, chat, files, status, message, datetime.now().isoformat(timespec="seconds"),
+                            json.dumps(detail) if detail else None, planned, retry_of))
+    else:
+        cur = conn.execute("""INSERT INTO wa_deliveries (report_run_id, chat_name, files, status, message, sent_at)
+                              VALUES (?, ?, ?, ?, ?, ?)""",
+                           (run_id, chat, files, status, message, datetime.now().isoformat(timespec="seconds")))
+    did = cur.lastrowid
     conn.commit()
     conn.close()
+    return did
+
+
+# ---------------------------------------------------------------------------
+# What happened in one chat, step by step (shown in Activity Monitor › Details)
+# ---------------------------------------------------------------------------
+class _Trace:
+    def __init__(self, chat, planned, run_id=None):
+        self.chat, self.planned, self.run_id = chat, planned, run_id
+        self.sent_files, self.tries, self.started = 0, [], time.time()
+
+    def attempt(self, n, why=""):
+        if not self.tries:
+            self.started = time.time()
+        self.tries.append({"n": n, "start": datetime.now().strftime("%H:%M:%S"), "t0": time.time(), "why": why,
+                           "steps": [], "shots": [], "dumps": [], "result": "", "error": ""})
+
+    def _cur(self):
+        if not self.tries:
+            self.attempt(1)
+        return self.tries[-1]
+
+    def step(self, what, level="info"):
+        c = self._cur()
+        if c["steps"] and c["steps"][-1]["what"] == what:
+            return
+        c["steps"].append({"t": datetime.now().strftime("%H:%M:%S"), "s": round(time.time() - c["t0"], 1),
+                           "what": what, "level": level})
+
+    def file(self, kind, path):
+        if path:
+            self._cur()["shots" if kind == "shot" else "dumps"].append(path)
+
+    def end(self, result, error=""):
+        c = self._cur()
+        c.update(result=result, error=error, secs=round(time.time() - c["t0"], 1), end=datetime.now().strftime("%H:%M:%S"))
+
+    def json(self):
+        return {"chat": self.chat, "planned": self.planned, "sent_files": self.sent_files, "report_run_id": self.run_id,
+                "waits": BT.describe(), "upload_wait_s": BT.settings()["wa_upload_wait_s"],
+                "tries": [{k: v for k, v in t.items() if k != "t0"} for t in self.tries],
+                "total_s": round(time.time() - self.started, 1)}
+
+
+_TRACE = {"t": None}
+_CUR = {"chat": None}         # the chat that is open right now
+_TOUCHED = {"chats": []}      # chats a message was sent to in this WhatsApp session — checked before closing
+_HANDED = {"chats": set()}   # already given to "open WhatsApp again later to finish" — not waited for twice
+FINISH_RETRY_S = 5 * 60       # still uploading when Chimera had to stop waiting: open WhatsApp again after this
+FINISH_TRIES = 3
+FINAL_IDLE_MIN_S = 10 * 60    # before closing: keep waiting at least this long while an upload hasn't moved
+
+
+def _touch():
+    c = _CUR["chat"]
+    if c and c not in _TOUCHED["chats"]:
+        _TOUCHED["chats"].append(c)
+_PASTE_FIRST = set()          # chats (this send) where the + menu failed but pasting worked
 
 
 def list_deliveries(limit=30):
@@ -361,6 +449,8 @@ class _State:
         with self.lock:
             self.s["log"].append({"t": datetime.now().strftime("%H:%M:%S"), "msg": msg, "level": level})
             self.s["log"] = self.s["log"][-200:]
+        if _TRACE["t"] is not None:
+            _TRACE["t"].step(msg, level)
 
     def finish(self, result):
         with self.lock:
@@ -539,6 +629,8 @@ async def _shot(page, name):
         os.makedirs(SHOT_DIR, exist_ok=True)
         path = os.path.join(SHOT_DIR, f"{datetime.now():%Y%m%d_%H%M%S}_{name}.png")
         await page.screenshot(path=path)
+        if _TRACE["t"] is not None:
+            _TRACE["t"].file("shot", path)
         return path
     except Exception:
         return None
@@ -564,6 +656,8 @@ _STEP = {"name": ""}
 
 def _at(step):
     _STEP["name"] = step
+    if _TRACE["t"] is not None:
+        _TRACE["t"].step(step)
 
 
 async def _click(loc, what, js_ok=True, escape=True):
@@ -655,13 +749,13 @@ async def _open_chat(page, name, _retry=True):
                 # WhatsApp shows a blank page (it happens): reload it once and try again
                 WA.log("WhatsApp Web looks blank — reloading it once.", "warn")
                 await page.reload(wait_until="domcontentloaded")
-                if await _state(page, 150) != "ready":
+                if await _state(page, BT.seconds(150)) != "ready":
                     raise WAError("WhatsApp Web didn't come back after reloading.")
                 return await _open_chat(page, name, _retry=False)
             raise WAError("Couldn't type in WhatsApp's search box (it kept changing). Try again.")
         searched = True
         await page.wait_for_timeout(1200)
-        deadline = time.time() + 20                   # search results can be slow on a big account / slow PC
+        deadline = time.time() + BT.seconds(20)      # search results can be slow on a big account / slow PC
         while time.time() < deadline and hit is None:
             cands = page.locator("#pane-side span[title], div[aria-label*='Search results' i] span[title]")
             for i in range(await cands.count()):
@@ -681,15 +775,46 @@ async def _open_chat(page, name, _retry=True):
         raise WAError(f"Clicked '{name}' but the chat didn't open.")
     if name.strip().lower() not in (await header.inner_text()).lower():
         raise WAError(f"The open chat isn't '{name}' — stopped to avoid sending to the wrong chat.")
-    if searched:                                       # clear the search so the next one starts clean
-        try:
-            box = await _first(page, SEL_SEARCH, 3000)
-            if box is not None:
-                await box.click(timeout=4000)
-                await page.keyboard.press("Control+A")
-                await page.keyboard.press("Backspace")
-        except Exception:
-            pass
+    # Put the focus IN the chat. (Before, a searched chat was left with the focus back in the search box,
+    # which is when attaching failed — chats found by search, mostly personal chats; the next search clears
+    # the box anyway.)
+    await _focus_chat(page)
+    await page.wait_for_timeout(400)
+    _CUR["chat"] = name
+
+
+async def _focus_chat(page):
+    try:
+        box = await _first(page, SEL_COMPOSE, BT.ms(8000))
+        if box is not None:
+            await box.click(timeout=4000)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+async def _reset_screen(page):
+    """A clean chat screen before each chat: no menu, preview, pop-up or voice recording left open."""
+    try:
+        await _cancel_recording(page)
+        for _ in range(3):
+            await page.keyboard.press("Escape")
+            await page.wait_for_timeout(150)
+    except Exception:
+        pass
+
+
+async def _fresh_page(page):
+    """Reloads WhatsApp Web (a fresh page clears whatever state made a chat fail) and waits for the chats."""
+    try:
+        await page.reload(wait_until="domcontentloaded")
+    except Exception as e:
+        if not _reloaded(e):
+            WA.log(f"Couldn't reload WhatsApp Web ({str(e).splitlines()[0][:80]}) — carrying on.", "warn")
+    if await _state(page, BT.seconds(150)) != "ready":
+        raise WAError("WhatsApp Web didn't come back after reloading it.")
+    await page.wait_for_timeout(1500)
 
 
 async def _wait_sent(page, timeout_s=150):
@@ -790,6 +915,46 @@ async ([items]) => {
 """
 
 
+_PASTE_FILES_JS = r"""
+async ([items]) => {
+  // Paste the images into the chat's message box, like Ctrl+V after copying them.
+  const box = document.querySelector("#main footer div[contenteditable='true']");
+  if (!box) return false;
+  const dt = new DataTransfer();
+  for (const it of items) {
+    const bin = atob(it.b64); const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    dt.items.add(new File([u8], it.name, {type: it.type}));
+  }
+  box.focus();
+  box.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, cancelable: true, clipboardData: dt}));
+  return true;
+}
+"""
+
+
+def _file_items(files):
+    import base64
+    items = []
+    for f in files:
+        with open(f, "rb") as fh:
+            items.append({"name": os.path.basename(f), "type": ("image/png" if f.lower().endswith(".png") else "application/pdf"
+                                   if f.lower().endswith(".pdf") else "image/jpeg"),
+                          "b64": base64.b64encode(fh.read()).decode()})
+    return items
+
+
+async def _paste_files(page, files):
+    try:
+        await _focus_chat(page)
+        if not await page.evaluate(_PASTE_FILES_JS, [_file_items(files)]):
+            return False
+        send, box, _how = await _preview(page, BT.ms(8000))
+        return send is not None or box is not None
+    except Exception:
+        return False
+
+
 async def _drop_files(page, files):
     """Drops the images on the chat. First a real (trusted) drag & drop through Chrome's DevTools,
     then a page-level drop event."""
@@ -807,14 +972,10 @@ async def _drop_files(page, files):
                 return True
     except Exception:
         pass
-    import base64
-    items = []
-    for f in files:
-        with open(f, "rb") as fh:
-            items.append({"name": os.path.basename(f), "type": ("image/png" if f.lower().endswith(".png") else "application/pdf"
-                                   if f.lower().endswith(".pdf") else "image/jpeg"),
-                          "b64": base64.b64encode(fh.read()).decode()})
-    return await page.evaluate(_DROP_FILES_JS, [items])
+    if not await page.evaluate(_DROP_FILES_JS, [_file_items(files)]):
+        return False
+    send, box, _how = await _preview(page, BT.ms(8000))
+    return send is not None or box is not None
 
 
 async def _dump_page(page, name):
@@ -826,6 +987,8 @@ async def _dump_page(page, name):
         with open(path, "w", encoding="utf-8") as f:
             for k, v in info.items():
                 f.write(f"== {k}\n" + "\n".join(v) + "\n\n")
+        if _TRACE["t"] is not None:
+            _TRACE["t"].file("dump", path)
         return path
     except Exception:
         return None
@@ -870,6 +1033,7 @@ async def _open_attach(page):
             return True
         await page.keyboard.press("Escape")
         await page.wait_for_timeout(400)
+        await _focus_chat(page)                     # put the focus in the chat, then open + again
     return False
 
 
@@ -881,6 +1045,11 @@ async def _attach(page, files, which):
     Never the sticker upload.
     """
     label = "Photos & videos" if which == "photos" else "Document"
+    chat = _TRACE["t"].chat if _TRACE["t"] is not None else None
+    if which == "photos" and chat in _PASTE_FIRST:     # the + menu already failed in this chat: paste straight away
+        _at("pasting the images into the chat (the + menu didn't work here earlier)")
+        if await _paste_files(page, files):
+            return len(files)
     _at(f"attaching through '{label}'")
     await _cancel_recording(page)
     menu_open = await _open_attach(page)
@@ -906,12 +1075,17 @@ async def _attach(page, files, which):
     dump = await _dump_page(page, f"attach_{which}")
     await page.keyboard.press("Escape")
     await page.wait_for_timeout(300)
-    WA.log(f"'{label}' didn't work here — dropping the files on the chat instead."
-           + (f" (Page details saved: {dump})" if dump else ""), "warn")
+    if which == "photos":
+        WA.log(f"'{label}' didn't work here — pasting the images into the chat instead (like Ctrl+V).", "warn")
+        if await _paste_files(page, files):
+            if chat:
+                _PASTE_FIRST.add(chat)
+            return len(files)
+    WA.log("Dropping the files on the chat instead.", "warn")
     if await _drop_files(page, files):
         return len(files)
-    raise WAError(f"Couldn't attach the files through '{label}' or by dropping them on the chat."
-                  + (f" Page details: {dump}" if dump else ""))
+    raise WAError(f"Couldn't attach the files: '{label}' in the + menu, pasting and dropping them on the chat all "
+                  "didn't open WhatsApp's send preview.")
 
 
 _PREVIEW_JS = r"""
@@ -1002,9 +1176,12 @@ async def _tap(page, pt):
     await page.mouse.click(pt["x"], pt["y"])
 
 
-async def _send_files(page, files, caption, which="photos"):
-    """Attach (photos or PDF documents) and send, in as many messages as WhatsApp needs."""
-    i, first = 0, True
+async def _send_files(page, files, caption, which="photos", prog=None):
+    """Attach (photos or PDF documents) and send, in as many messages as WhatsApp needs.
+    prog (a dict) remembers how many already went, so a retry carries on instead of sending them twice."""
+    prog = prog if prog is not None else {}
+    i = prog.get("i", 0)
+    first = i == 0
     what = "images" if which == "photos" else "PDF(s)"
     while i < len(files):
         st = {"pressed": False, "n": 1}
@@ -1020,10 +1197,11 @@ async def _send_files(page, files, caption, which="photos"):
                 raise WAError(f"WhatsApp Web reloaded itself before Chimera could press Send — these {what} were not "
                               "sent. Send again.") from e
             await _after_reload(page, "right after Send")     # they're in WhatsApp's queue: let them go
-            if not await _wait_sent(page, 240):
+            if not await _wait_sent(page, BT.settings()["wa_upload_wait_s"]):
                 raise WAPending(f"WhatsApp Web reloaded itself after Send and the {what} are still uploading — WhatsApp "
                                 "finishes them when it can. Chimera won't send them again. Check the chat.")
         i += st["n"]
+        prog["i"] = i
         first = False
 
 
@@ -1049,6 +1227,7 @@ async def _send_batch(page, files, i, caption, which, first, what, st):
             await page.wait_for_timeout(300)
     send, box, how = await _preview(page, 3000)   # positions fresh, right before sending
     st["pressed"] = True
+    _touch()                                       # from here on this chat is checked before WhatsApp closes
     if send is not None:
         WA.log(f"Pressing Send ({how}).")
         await _tap(page, send)                     # the green Send button
@@ -1073,9 +1252,11 @@ async def _send_batch(page, files, i, caption, which, first, what, st):
             raise WAError(f"The preview opened but pressing Send didn't send it (found Send by {how})."
                           + (f" Screenshot: {shot}" if shot else "") + (f" Page details: {dump}" if dump else ""))
     await _cancel_recording(page)
-    if not await _wait_sent(page, 240):              # images upload first — give them longer
-        raise WAPending("The images were handed to WhatsApp but are still uploading after 4 minutes (slow connection?). "
-                        "WhatsApp finishes them when it can — Chimera won't send them again. Check the chat.")
+    up = BT.settings()["wa_upload_wait_s"]
+    if not await _wait_sent(page, up):               # images upload first — give them longer
+        raise WAPending(f"The images were handed to WhatsApp but were still uploading after {up // 60} min "
+                        f"{up % 60:02d} s (slow connection?). WhatsApp finishes them when it can — Chimera won't send "
+                        "them again. Check the chat. (Settings › Network & Data › Wait times sets how long to wait.)")
 
 
 async def _send_images(page, files, caption):
@@ -1093,7 +1274,8 @@ async def _send_text(page, text, what="The test message"):
         if line:
             await box.type(line, delay=12)
     await page.keyboard.press("Enter")
-    if not await _wait_sent(page, 150):
+    _touch()
+    if not await _wait_sent(page, BT.seconds(150)):
         raise WAPending(f"{what} was handed to WhatsApp but still shows the clock after 2½ minutes (no internet on this "
                         "PC or WhatsApp is slow). WhatsApp sends it when the connection comes back — Chimera won't send "
                         "it again, so it isn't sent twice.")
@@ -1116,6 +1298,9 @@ async def _session_locked(action, headless, fn, link_timeout):
     from playwright.async_api import async_playwright
     async with async_playwright() as p:
         for attempt in (1, 2):
+            _TOUCHED["chats"] = []
+            _HANDED["chats"] = set()
+            _CUR["chat"] = None
             ctx = await _open(p, headless)
             _ACTIVE.update(loop=asyncio.get_running_loop(), ctx=ctx, stopped=False)
             opened = False
@@ -1123,7 +1308,7 @@ async def _session_locked(action, headless, fn, link_timeout):
                 page = ctx.pages[0] if ctx.pages else await ctx.new_page()
                 WA.log("Opening WhatsApp Web…" if attempt == 1 else "Opening WhatsApp Web again…")
                 await page.goto(WA_URL, wait_until="domcontentloaded", timeout=120000)
-                st = await _state(page, 150)               # WhatsApp Web loads its chats slowly on a slow connection
+                st = await _state(page, BT.seconds(150))   # WhatsApp Web loads its chats slowly on a slow connection
                 if st == "qr":
                     if action != "link":
                         raise WAError("WhatsApp isn't linked yet (or was logged out). Use 'Link WhatsApp' and scan "
@@ -1136,12 +1321,20 @@ async def _session_locked(action, headless, fn, link_timeout):
                 opened = True
                 await page.wait_for_timeout(1500)
                 res = await fn(page)
-                await _let_queue_finish(page)
+                fin = await _finish_sending(page)    # every chat sent to: nothing still uploading
+                if fin["pending"]:                   # rep attendance, reminders, tests: finish them later too
+                    _set_status(None, fin["pending"], "pending",
+                                f"(still uploading — WhatsApp is opened again in {FINISH_RETRY_S // 60} min to finish it)")
+                    _schedule_finish(fin["pending"])
+                    _HANDED["chats"].update(fin["pending"])
                 return res
             except Exception as e:
                 # Something went wrong mid-send: don't close the browser on top of a message that's still going
                 if opened and not _closed_error(e) and not _ACTIVE.get("stopped"):
-                    await _let_queue_finish(page, 120)
+                    try:
+                        await _finish_sending(page)
+                    except Exception:
+                        await _let_queue_finish(page)
                 # The WhatsApp window closed by itself while it was still loading (nothing sent yet): open it
                 # once more instead of failing the whole send. Not when the user pressed Stop.
                 if attempt == 1 and not opened and _closed_error(e) and not _ACTIVE.get("stopped"):
@@ -1161,14 +1354,155 @@ async def _session_locked(action, headless, fn, link_timeout):
                     pass
 
 
-async def _let_queue_finish(page, max_s=90):
+async def _finish_sending(page):
+    """Before WhatsApp closes: every chat a message went to in this session is opened again and checked. While
+    any of them still shows the clock (uploading), WhatsApp stays open — closing it stops the upload half-way,
+    and the reports would only arrive the next time WhatsApp is opened. Waits as long as uploads keep moving;
+    gives up only when nothing has moved for the upload wait (Settings › Network & Data), or after an hour —
+    then it opens WhatsApp again a few minutes later to finish. Returns {pending: [...], failed: [...]}."""
+    chats = list(_TOUCHED["chats"])
+    if not chats:
+        listed, unnamed = await _list_clocks(page)
+        if not listed and not unnamed:
+            await _let_queue_finish(page)
+            return {"pending": [], "failed": []}
+        chats = listed                     # nothing sent this time, but an earlier message is still going out
+    limit = max(BT.settings()["wa_upload_wait_s"], FINAL_IDLE_MIN_S)
+    WA.log(f"Checking that everything has gone out in {len(chats)} chat(s) before closing WhatsApp…")
+    pending, failed, told = list(chats), [], False
+    started = moved = time.time()
+    last_left = None
+    while True:
+        still = []
+        # The chat list too: a clock there is a message still going out — also one from an earlier send that
+        # WhatsApp only resumed now. Those chats are checked as well, and WhatsApp stays open for them.
+        listed, unnamed = await _list_clocks(page)
+        for chat in listed:
+            if chat not in pending:
+                pending.append(chat)
+                WA.log(f"{chat}: the chat list shows a message still sending (clock) — waiting for it too.", "warn")
+        for chat in pending:
+            if _ACTIVE.get("stopped"):
+                return {"pending": pending, "failed": failed}
+            try:
+                await _open_chat(page, chat)
+                await page.wait_for_timeout(1500)
+                clocks = await page.locator(SEL_PENDING).count()
+                bad = await page.locator(SEL_FAILED).count()
+            except Exception as e:
+                if _closed_error(e):
+                    raise
+                if _reloaded(e):
+                    await _after_reload(page, "while checking the chats")
+                WA.log(f"{chat}: couldn't open it to check ({str(e).splitlines()[0][:90]}) — checking again.", "warn")
+                clocks, bad = 1, 0
+            if bad and chat not in failed:
+                failed.append(chat)
+                WA.log(f"{chat}: WhatsApp shows a message that failed (red !). Resend it from the Activity Monitor, "
+                       "or tap the ! in WhatsApp.", "error")
+            if clocks:
+                still.append((chat, clocks))
+        if not still:
+            await page.keyboard.press("Escape")             # back to the full chat list for one last look
+            await page.wait_for_timeout(1000)
+            listed, unnamed = await _list_clocks(page)
+            if not listed and not unnamed:
+                WA.log(f"Everything has gone out ({len(pending)} chat(s) checked, no clock anywhere in the chat "
+                       "list) — closing WhatsApp.")
+                return {"pending": [], "failed": failed}
+            still = [(c, 1) for c in listed] + ([("a chat in the list", unnamed)] if unnamed else [])
+            for c in listed:
+                if c not in pending:
+                    pending.append(c)
+        left = sum(n for _c, n in still)
+        if last_left is None or left < last_left:       # something went: count the wait from now
+            moved, last_left = time.time(), left
+        pending = [c for c, _n in still if c != "a chat in the list"]
+        names = ", ".join(c for c, _n in still)
+        if time.time() - moved > limit or time.time() - started > 3600:
+            WA.log(f"Still uploading to {names}, and nothing has moved for {int(time.time() - moved)} s. WhatsApp "
+                   f"finishes it the next time it's open — Chimera opens WhatsApp again in "
+                   f"{FINISH_RETRY_S // 60} minutes to let it finish.", "error")
+            return {"pending": pending, "failed": failed}
+        if not told:
+            WA.log(f"Still sending to {names} (clock icon) — keeping WhatsApp open until it has all gone. "
+                   "Nothing is closed half-way.", "warn")
+            told = True
+        await page.wait_for_timeout(5000)
+
+
+async def _list_clocks(page):
+    """Chats whose chat-list row shows the clock: ([names], how many clocks had no readable name)."""
+    try:
+        got = await page.evaluate(_LIST_CLOCKS_JS, SEL_PENDING_LIST)
+    except Exception as e:
+        if _closed_error(e):
+            raise
+        return [], 0
+    names = []
+    for n in got:
+        if n and n not in names and n not in _HANDED["chats"]:
+            names.append(n)
+    return names, sum(1 for n in got if not n)
+
+
+def _set_status(run_id, chats, status, note):
+    """Updates the newest delivery row of each chat (this report run; or, without one, from the last 2 hours)."""
+    conn = db.get_connection()
+    try:
+        for chat in chats:
+            if run_id is not None:
+                r = conn.execute("SELECT id, message FROM wa_deliveries WHERE report_run_id=? AND chat_name=? "
+                                 "ORDER BY id DESC LIMIT 1", (run_id, chat)).fetchone()
+            else:
+                since = (datetime.now() - timedelta(hours=2)).isoformat(timespec="seconds")
+                r = conn.execute("SELECT id, message FROM wa_deliveries WHERE chat_name=? AND sent_at >= ? "
+                                 "ORDER BY id DESC LIMIT 1", (chat, since)).fetchone()
+            if r:
+                conn.execute("UPDATE wa_deliveries SET status=?, message=? WHERE id=?",
+                             (status, ((r[1] or "") + " " + note).strip(), r[0]))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _schedule_finish(chats, run_id=None, tries=1):
+    """Some uploads were still going when Chimera had to close WhatsApp: open it again in a few minutes (hidden)
+    and wait until they've gone. Up to FINISH_TRIES times; skipped while WhatsApp is busy (it then finishes
+    them itself, because WhatsApp Web always resumes its queue when it opens)."""
+    def go():
+        if not WA.start("finish"):
+            if tries < FINISH_TRIES:
+                _schedule_finish(chats, run_id, tries + 1)
+            return
+
+        async def fn(page):
+            _TOUCHED["chats"] = list(chats)
+            WA.log(f"Opening WhatsApp again so the upload to {', '.join(chats)} can finish (try {tries}).")
+            r = await _finish_sending(page)
+            done = [c for c in chats if c not in r["pending"]]
+            if done:
+                _set_status(run_id, done, "sent", "(finished uploading when WhatsApp was opened again)")
+            if r["pending"] and tries < FINISH_TRIES:
+                _schedule_finish(r["pending"], run_id, tries + 1)
+            _HANDED["chats"].update(r["pending"])     # the session's last check doesn't start over on them
+            _TOUCHED["chats"] = []
+            return {"ok": not r["pending"], "message": "All uploads finished." if not r["pending"] else
+                    f"Still uploading to {', '.join(r['pending'])}."}
+        _run("finish", True, fn)
+    t = threading.Timer(FINISH_RETRY_S, go)
+    t.daemon = True
+    t.start()
+
+
+async def _let_queue_finish(page, max_s=None):
     """Before closing the browser: if a message in the open chat still shows the clock, give it time to go —
     closing now would leave it stuck until WhatsApp Web is next opened (that is what made messages arrive late)."""
     try:
         if await page.locator(SEL_PENDING_ANY).count():
             WA.log("A message is still waiting to go (clock icon) — keeping WhatsApp open a little longer so it "
                    "isn't left stuck.", "warn")
-            deadline = time.time() + max_s
+            deadline = time.time() + (max_s or BT.settings()["wa_upload_wait_s"])
             while time.time() < deadline and await page.locator(SEL_PENDING_ANY).count():
                 await page.wait_for_timeout(1000)
             if await page.locator(SEL_PENDING_ANY).count():
@@ -1178,6 +1512,7 @@ async def _let_queue_finish(page, max_s=90):
 
 
 def _run(action, headless, fn):
+    BT.set_logger(WA.log)
     try:
         res = asyncio.run(_session(action, headless, fn))
         WA.finish(res)
@@ -1344,17 +1679,77 @@ def send_test(chat_name):
     return _start("test", go)
 
 
-def deliver_run(report_run_id, rule_ids=None, wait=False):
-    """Sends a saved report run to every enabled rule (or just rule_ids)."""
+BUSY_MSG = "WhatsApp is busy with another task."
+
+
+def _skip_reason(item, run):
+    in_run = {r["kind"] for r in run["summary"].get("reports", []) if r.get("ok")}
+    want = [k for k in item.get("rule_kinds", []) if k in KIND_ORDER]
+    lbl = lambda ks: ", ".join(report_pipeline.REPORT_LABELS.get(k, k) for k in ks) or "none"
+    normal = not (set(want) & in_run)
+    return normal, (f"Nothing to send — this chat gets {lbl(want)}; this run has "
+                    f"{lbl(sorted(in_run, key=lambda k: KIND_ORDER.index(k) if k in KIND_ORDER else 9))}"
+                    + (" (normal — nothing for it in this run)." if normal
+                       else " — but none of its manager groups' pages matched (check the chat's rule)."))
+
+
+async def _deliver_item(page, item):
+    """Everything for one chat. Picks up where an earlier try stopped: what already went isn't sent again."""
+    tr, done, prog = item["_trace"], item["_done"], item["_prog"]
+    await _reset_screen(page)
+    await _open_chat(page, item["chat_name"])
+    if item.get("pre_message") and "pre" not in done:          # the group's own message, right before its reports
+        await _send_text(page, item["pre_message"], "The message before the reports")
+        done.add("pre")
+        WA.log(f"{item['chat_name']}: sent the message before the reports.")
+    for bi, bt in enumerate(item.get("batches") or []):        # SKU, then Pivot, then Hourly
+        for k in range(0, len(bt["files"]), BATCH):
+            key = f"b{bi}_{k}"
+            if key in done:
+                continue
+            chunk = bt["files"][k:k + BATCH]
+            p = prog.setdefault(key, {})
+            before = p.get("i", 0)
+            try:
+                await _send_files(page, chunk, bt["caption"] if k == 0 else "", "photos", p)
+            finally:
+                tr.sent_files += p.get("i", 0) - before
+            done.add(key)
+            WA.log(f"{item['chat_name']}: sent {len(chunk)} {bt['label']} image(s) ({item.get('orientation', 'portrait')}).")
+    pdfs = item.get("pdfs") or []
+    if pdfs and "pdf" not in done:
+        p = prog.setdefault("pdf", {})
+        before = p.get("i", 0)
+        try:
+            await _send_files(page, pdfs, "" if item["files"] else item["caption"], "document", p)
+        finally:
+            tr.sent_files += p.get("i", 0) - before
+        done.add("pdf")
+        WA.log(f"{item['chat_name']}: sent {len(pdfs)} PDF(s) (Document).")
+
+
+def _short(msg):
+    """The error without file paths (they're in Details as buttons)."""
+    msg = re.sub(r"\s*\(?(Screenshot|Page details)(?: saved)?:\s*[^)]*?\.(png|txt)\)?", "", msg or "")
+    msg = re.sub(r"\s*\([A-Za-z]:\\[^)]*\.(png|txt)\)", "", msg)
+    return msg.strip()
+
+
+def deliver_run(report_run_id, rule_ids=None, wait=False, retry_of=None):
+    """Sends a saved report run to every enabled rule (or just rule_ids).
+    Every chat gets up to 'WhatsApp tries per chat' tries: the ones that fail are tried again after the others,
+    on a freshly reloaded WhatsApp Web, carrying on from what already went (nothing is sent twice).
+    retry_of = {chat name: failed delivery id} when this is a resend from the Activity Monitor."""
     run = report_pipeline.get_run(report_run_id)
     if not run:
         return {"ok": False, "message": "That report run no longer exists."}
     if run["status"] == "pending_review":
         return {"ok": False, "message": "Save (approve) the preview before sending it."}
-    rules = [r for r in daily_rules() if not rule_ids or r["id"] in rule_ids]
+    rules = [r for r in daily_rules(enabled_only=not rule_ids) if not rule_ids or r["id"] in rule_ids]
     if not rules:
         return {"ok": False, "message": "No WhatsApp delivery rules send the daily reports (SKU / Pivot / Hourly)."}
     plan = [p for p in plan_delivery(run, rules)]
+    retry_of = retry_of or {}
     styles_built = sorted({o["style"] for rep in run["summary"].get("reports", []) for o in rep.get("outputs", [])})
     _wa = AS.get_automation_settings()["wa_style"]
     used = _wa if _wa in styles_built else (styles_built[0] if styles_built else "?")
@@ -1364,79 +1759,182 @@ def deliver_run(report_run_id, rule_ids=None, wait=False):
                                          "py -m pip install -r requirements.txt, then build the reports again.")
                 if not built else
                 "None of the built pages match your delivery rules (check each rule's reports and manager groups)."}
+    labels = ", ".join(r.get("label") or r["kind"] for r in run["summary"].get("reports", []) if r.get("ok"))
 
     def go():
         s = AS.get_automation_settings()
+        tries_max = max(1, min(4, int(s.get("wa_attempts") or 3)))
 
         async def fn(page):
-            sent, failed = 0, 0
+            sent, failed, pending = 0, 0, 0
             WA.log(f"Sending the {used} reports (built: {', '.join(styles_built) or 'none'}"
                    + ("; choose which in WhatsApp › Sending options" if len(styles_built) > 1 else "") + ").")
+            WA.log(f"Wait times: {BT.describe()}; uploads up to {BT.settings()['wa_upload_wait_s']} s; "
+                   f"up to {tries_max} tr{'y' if tries_max == 1 else 'ies'} per chat.")
+            todo = []
+            _PASTE_FIRST.clear()
             for item in plan:
-                await WA.checkpoint()
+                chat = item["chat_name"]
                 pdfs = item.get("pdfs") or []
-                if not item["files"] and not pdfs:
-                    _log_delivery(report_run_id, item["chat_name"], 0, "skipped", "No matching report pages.")
-                    in_run = {r["kind"] for r in run["summary"].get("reports", []) if r.get("ok")}
-                    want = [k for k in item.get("rule_kinds", []) if k in KIND_ORDER]
-                    lbl = lambda ks: ", ".join(report_pipeline.REPORT_LABELS.get(k, k) for k in ks) or "none"
-                    WA.log(f"{item['chat_name']}: skipped — this chat gets {lbl(want)}; this run has "
-                           f"{lbl(sorted(in_run, key=lambda k: KIND_ORDER.index(k) if k in KIND_ORDER else 9))}"
-                           + ("" if set(want) & in_run else " (normal — nothing for it in this run).")
-                           + ("" if not (set(want) & in_run) else " — but none of its manager groups' pages matched."))
+                planned = len(item["files"]) + len(pdfs)
+                if not planned:
+                    normal, why = _skip_reason(item, run)
+                    _log_delivery(report_run_id, chat, 0, "skipped", why, planned=0, retry_of=retry_of.get(chat))
+                    WA.log(f"{chat}: skipped — {why}")
                     continue
                 missing = [f for f in item["files"] + pdfs if not os.path.exists(f)]
                 if missing:
-                    _log_delivery(report_run_id, item["chat_name"], 0, "failed", "Report files are missing on disk.")
+                    _log_delivery(report_run_id, chat, 0, "failed",
+                                  f"Report files are missing on disk ({len(missing)} of {planned}) — build the reports "
+                                  "again.", planned=planned, retry_of=retry_of.get(chat))
                     failed += 1
                     continue
-                try:
-                    WA.log(f"Opening '{item['chat_name']}'…")
-                    await _open_chat(page, item["chat_name"])
-                    if item.get("pre_message"):                    # the group's own message, right before its reports
-                        await _send_text(page, item["pre_message"], "The message before the reports")
-                        WA.log(f"{item['chat_name']}: sent the message before the reports.")
-                    for bt in item.get("batches") or []:          # SKU, then Pivot, then Hourly
-                        for k in range(0, len(bt["files"]), BATCH):
-                            chunk = bt["files"][k:k + BATCH]
-                            await _send_files(page, chunk, bt["caption"] if k == 0 else "", "photos")
-                            WA.log(f"{item['chat_name']}: sent {len(chunk)} {bt['label']} image(s) "
-                                   f"({item.get('orientation', 'portrait')}).")
-                    if pdfs:
-                        await _send_files(page, pdfs, "" if item["files"] else item["caption"], "document")
-                        WA.log(f"{item['chat_name']}: sent {len(pdfs)} PDF(s) (Document).")
-                    _log_delivery(report_run_id, item["chat_name"], len(item["files"]) + len(pdfs), "sent",
-                                  (f"Message first: “{item['pre_message'][:120]}{'…' if len(item['pre_message']) > 120 else ''}” · "
-                                   if item.get("pre_message") else "") + item["caption"])
-                    sent += 1
-                except Exception as e:
-                    shot = await _shot(page, "send_failed")
-                    msg = str(e) if isinstance(e, WAError) else \
-                        f"Stopped while {_STEP['name'] or 'working in WhatsApp'}: {str(e).splitlines()[0][:160]}"
-                    _log_delivery(report_run_id, item["chat_name"], 0, "failed", msg + (f" ({shot})" if shot else ""))
-                    WA.log(f"{item['chat_name']}: {msg}", "error")
-                    failed += 1
-                    try:                                  # leave a clean screen for the next chat
-                        await page.keyboard.press("Escape")
-                        await page.keyboard.press("Escape")
-                    except Exception:
-                        pass
-            msg = f"Sent to {sent} chat(s)" + (f", {failed} failed" if failed else "") + "."
+                item.update(_trace=_Trace(chat, planned, report_run_id), _done=set(), _prog={})
+                todo.append(item)
+            for attempt in range(1, tries_max + 1):
+                if not todo:
+                    break
+                if attempt > 1:
+                    WA.log(f"Trying the {len(todo)} chat(s) that didn't go through again (try {attempt} of {tries_max}) — "
+                           "reloading WhatsApp Web first. What already went isn't sent again.", "warn")
+                    try:
+                        await _fresh_page(page)
+                    except WAError as e:
+                        WA.log(str(e), "error")
+                        break
+                again = []
+                for item in todo:
+                    await WA.checkpoint()
+                    chat, tr = item["chat_name"], item["_trace"]
+                    tr.attempt(attempt, "" if attempt == 1 else "after a reload")
+                    _TRACE["t"] = tr
+                    try:
+                        WA.log(f"Opening '{chat}'…" + (f" (try {attempt})" if attempt > 1 else ""))
+                        await _deliver_item(page, item)
+                        tr.end("sent")
+                        _log_delivery(report_run_id, chat, tr.sent_files, "sent",
+                                      (f"Message first: “{item['pre_message'][:120]}{'…' if len(item['pre_message']) > 120 else ''}” · "
+                                       if item.get("pre_message") else "") + labels + f" — {run['report_date']}"
+                                      + (f" (went on try {attempt})" if attempt > 1 else ""),
+                                      detail=tr.json(), planned=tr.planned, retry_of=retry_of.get(chat))
+                        sent += 1
+                    except WAPending as e:            # handed to WhatsApp, still uploading: never send again
+                        tr.end("uploading", str(e))
+                        _log_delivery(report_run_id, chat, tr.sent_files, "pending", _short(str(e)),
+                                      detail=tr.json(), planned=tr.planned, retry_of=retry_of.get(chat))
+                        WA.log(f"{chat}: {e}", "warn")
+                        pending += 1
+                    except Exception as e:
+                        if _ACTIVE.get("stopped") or _closed_error(e):
+                            tr.end("stopped", str(e).splitlines()[0][:200])
+                            raise
+                        await _shot(page, "send_failed")
+                        msg = str(e) if isinstance(e, WAError) else \
+                            f"Stopped while {_STEP['name'] or 'working in WhatsApp'}: {str(e).splitlines()[0][:160]}"
+                        tr.end("failed", msg)
+                        last = attempt >= tries_max
+                        WA.log(f"{chat}: {_short(msg)}" + ("" if last else " — will try again after the other chats."),
+                               "error" if last else "warn")
+                        if last:
+                            _log_delivery(report_run_id, chat, tr.sent_files, "failed", _short(msg),
+                                          detail=tr.json(), planned=tr.planned, retry_of=retry_of.get(chat))
+                            failed += 1
+                        else:
+                            again.append(item)
+                        await _reset_screen(page)
+                    finally:
+                        _TRACE["t"] = None
+                todo = again
+            fin = await _finish_sending(page)         # nothing still uploading before the result is written
+            done_late = [c for c in _TOUCHED["chats"] if c not in fin["pending"]]
+            if done_late:
+                conn = db.get_connection()
+                late = [c for c in done_late if conn.execute(
+                    "SELECT status FROM wa_deliveries WHERE report_run_id=? AND chat_name=? ORDER BY id DESC LIMIT 1",
+                    (report_run_id, c)).fetchone() in (("pending",),)]
+                conn.close()
+                if late:
+                    _set_status(report_run_id, late, "sent", "(finished uploading before WhatsApp closed)")
+                    pending -= len(late)
+                    sent += len(late)
+            if fin["pending"]:
+                _set_status(report_run_id, fin["pending"], "pending",
+                            f"(still uploading when Chimera had to stop waiting — WhatsApp is opened again in "
+                            f"{FINISH_RETRY_S // 60} min to finish it)")
+                _schedule_finish(fin["pending"], report_run_id)
+                _HANDED["chats"].update(fin["pending"])
+            _TOUCHED["chats"] = []                    # checked: the session's own check has nothing left to do
+            for item in todo:                         # tries left over (WhatsApp didn't come back after a reload)
+                tr = item["_trace"]
+                _log_delivery(report_run_id, item["chat_name"], tr.sent_files, "failed",
+                              _short((tr.tries[-1]["error"] if tr.tries else "") or "Not sent — WhatsApp Web didn't come back."),
+                              detail=tr.json(), planned=tr.planned, retry_of=retry_of.get(item["chat_name"]))
+                failed += 1
+            msg = f"Sent to {sent} chat(s)" + (f", {failed} failed" if failed else "") + \
+                  (f", {pending} still uploading" if pending else "") + "."
             try:
                 import desktop_notify
                 desktop_notify.event("failed" if failed else "finished", "whatsapp",
                                      f"WhatsApp — reports for {run['report_date']}",
-                                     msg + (" Open WhatsApp in Chimera for details." if failed else ""), action="whatsapp")
+                                     msg + (" Open the Activity Monitor to resend." if failed else ""), action="activity")
             except Exception:
                 pass
-            return {"ok": failed == 0 and sent > 0, "message": msg, "sent": sent, "failed": failed}
+            return {"ok": failed == 0 and sent + pending > 0, "message": msg, "sent": sent, "failed": failed,
+                    "pending": pending}
         return _run("send", s["wa_show_browser"] != "1", fn)
 
     if wait:
         if not WA.start("send"):
-            return {"ok": False, "message": "WhatsApp is busy with another task."}
+            return {"ok": False, "message": BUSY_MSG}
         return go()
     return _start("send", go)
+
+
+def resend(delivery_ids):
+    """Activity Monitor › Resend: sends the report run again to just the chats whose delivery failed —
+    the same built files, nothing rebuilt. Runs in the background; waits its turn if WhatsApp is busy."""
+    ids = [int(x) for x in delivery_ids or []]
+    if not ids:
+        return {"ok": False, "message": "Nothing chosen to resend."}
+    conn = db.get_connection()
+    rows = conn.execute(f"SELECT id, report_run_id, chat_name, status FROM wa_deliveries WHERE id IN "
+                        f"({','.join('?' * len(ids))})", ids).fetchall()
+    conn.close()
+    groups, skipped = {}, []
+    for did, rid, chat, status in rows:
+        if rid is None:
+            skipped.append(chat)                       # rep attendance / reminder / test — resend from their screen
+            continue
+        groups.setdefault(rid, {})[chat] = did
+    if not groups:
+        return {"ok": False, "message": "These aren't report deliveries — resend rep attendance from Rep Attendance "
+                                        "and reminders from WhatsApp › Reminders."}
+    rules = list_rules()
+    plan = []
+    for rid, chats in groups.items():
+        rule_ids = [r["id"] for r in rules if r["chat_name"] in chats and any(k in report_pipeline.REPORT_KINDS
+                                                                              for k in r["kinds"])]
+        lost = [c for c in chats if not any(r["chat_name"] == c for r in rules)]
+        if rule_ids:
+            plan.append((rid, rule_ids, chats))
+        skipped += lost
+    if not plan:
+        return {"ok": False, "message": "Those chats no longer have a WhatsApp delivery rule."}
+
+    def worker():
+        for rid, rule_ids, chats in plan:
+            deadline = time.time() + 20 * 60
+            while True:
+                r = deliver_run(rid, rule_ids, wait=True, retry_of=chats)
+                if r.get("message") != BUSY_MSG or time.time() > deadline:
+                    break
+                time.sleep(5)                         # another WhatsApp task is running: wait for it
+    threading.Thread(target=worker, daemon=True, name="wa-resend").start()
+    n = sum(len(c) for _r, _i, c in plan)
+    return {"ok": True, "message": f"Resending to {n} chat(s)" + (f" from {len(plan)} report runs" if len(plan) > 1 else "")
+            + " — watch it in WhatsApp › Live, or refresh the Activity Monitor when it's done."
+            + (f" Not resent (no rule any more, or not a report): {', '.join(skipped)}." if skipped else ""),
+            "chats": n}
 
 
 def linked_status():

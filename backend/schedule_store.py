@@ -32,22 +32,29 @@ from datetime import date, datetime, timedelta
 import db
 
 FREQUENCIES = ("daily", "weekly", "monthly", "once")
+# "whatsapp": True = the job sends reports to WhatsApp. Such a job gets "Rebuild & preview" in Schedules and new
+# times on it start as "Ask me first" (preview and approve). A new job type that sends to WhatsApp only needs it.
 JOB_TYPES = {
-    "sfa_downloads": {"label": "SFA report downloads", "available": True,
+    "sfa_downloads": {"label": "SFA report downloads", "available": True, "whatsapp": True,
                       "hint": "Logs in to SFA, downloads the report profiles, imports them and builds the reports."},
     # one job per report Chimera builds: downloads only that report's SFA inputs, then builds and sends it
-    "report_early": {"label": "Early Bills Report (bills before 9 AM)", "available": True, "report": "early",
+    "report_early": {"label": "Early Bills Report (bills before 9 AM)", "available": True, "whatsapp": True, "report": "early",
                      "hint": "Downloads only Invoices and Sales Orders from SFA and builds the Early Bills Report "
                              "(Synchronized / Not synced yet) — sent to the WhatsApp chats that have it ticked."},
-    "report_sku": {"label": "SKU Report", "available": True, "report": "sku",
+    "report_sku": {"label": "SKU Report", "available": True, "whatsapp": True, "report": "sku",
                    "hint": "Downloads only the two Outlet Wise SKU reports from SFA and builds the SKU Report."},
-    "report_pivot": {"label": "Pivot Report", "available": True, "report": "pivot",
+    "report_pivot": {"label": "Pivot Report", "available": True, "whatsapp": True, "report": "pivot",
                      "hint": "Downloads only Invoices and Sales Orders from SFA and builds the Pivot Report."},
-    "report_hourly": {"label": "Hourly BC & SV Report", "available": True, "report": "hourly",
+    "report_hourly": {"label": "Hourly BC & SV Report", "available": True, "whatsapp": True, "report": "hourly",
                       "hint": "Downloads Invoices, Sales Orders and Unproductive Visits from SFA and builds the "
                               "Hourly Bill Count & Sale Value report."},
-    "master_sync": {"label": "Master data sync", "available": False,
-                    "hint": "Itinerary, Territories and Outlet Master from SFA (coming next)."},
+    "master_sync": {"label": "Data Sync (SFA → Chimera)", "available": True,
+                    "hint": "Syncs the chosen Data Sync items from SFA — distributor list, every territory's active "
+                            "routes and your own items. Read only: nothing is changed in SFA."},
+    "itinerary_update": {"label": "Itinerary update (planner sheets → SFA)", "available": True,
+                         "hint": "Enters the planner sheets you approved on the Itinerary Update screen in SFA: the month "
+                                 "template once, then each rep's itinerary (and approves it, if that's on). Sheets not "
+                                 "approved yet are left alone. Dry run is on until you switch it off."},
     "visit_state": {"label": "Visit state update", "available": False, "hint": "Coming soon."},
     "sequence": {"label": "Sequence update", "available": False, "hint": "Coming soon."},
     "loadings": {"label": "Distributor loadings (prepare)", "available": True,
@@ -57,7 +64,7 @@ JOB_TYPES = {
                       "hint": "Adds a loading in SFA for each chosen distributor — SFA's suggested quantities or the whole "
                               "stock. Territories SFA suggests nothing for are paused and you're asked once at the end. "
                               "Then confirms them, asks you first, or leaves them — your choice."},
-    "rep_attendance": {"label": "Rep attendance", "available": True,
+    "rep_attendance": {"label": "Rep attendance", "available": True, "whatsapp": True,
                        "hint": "Downloads SFA's Rep Attendance Report for today, builds the two images (not logged out "
                                "yet / logged out) and sends them to the WhatsApp chats set on the Rep Attendance screen — "
                                "or waits for your approval at the times marked \u201cAsk me first\u201d."},
@@ -71,7 +78,7 @@ TYPE_SWITCH = {"sfa_downloads": "auto_sfa_downloads", "report_early": "auto_sfa_
                "report_sku": "auto_sfa_downloads", "report_pivot": "auto_sfa_downloads", "report_hourly": "auto_sfa_downloads", "master_sync": "auto_master_sync",
                "visit_state": "auto_visit_state", "sequence": "auto_sequence", "loadings": "auto_loadings",
                "distributors": "auto_distributor_sync", "rep_attendance": "auto_rep_attendance",
-               "auto_loadings": "auto_add_loadings"}
+               "auto_loadings": "auto_add_loadings", "itinerary_update": "auto_itinerary_update"}
 AUTO_QTY = ("suggested", "stock")            # SFA's suggested quantities | the whole available stock
 AUTO_AFTER = ("auto", "ask", "none")         # after adding: confirm automatically | ask me first | don't confirm
 
@@ -278,6 +285,9 @@ def _clean_job(j):
         times = out["times"].split(",")
         review = sorted({str(t).strip() for t in (opts.get("review_times") or []) if str(t).strip() in times})
         opts = {"report_day": rd, "review_times": review}
+    elif jt == "master_sync":
+        keys = [str(k) for k in (opts.get("items") or []) if re.match(r"^(distributors|routes|c\d+)$", str(k))]
+        opts = {"items": list(dict.fromkeys(keys))}          # [] = every enabled item
     elif jt == "auto_loadings":
         import loading_store as LS
         ids = []

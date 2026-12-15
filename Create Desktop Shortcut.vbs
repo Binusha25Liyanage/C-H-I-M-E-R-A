@@ -1,6 +1,6 @@
 ' Create Desktop Shortcut.vbs
 ' Double-click this ONCE to create a "Chimera" shortcut on your Desktop
-' that launches Run Chimera.bat and shows the Chimera icon (chimera.ico).
+' that opens Chimera without the black command window (Run Chimera.vbs) and shows the Chimera icon.
 ' You only need to run this once — after that, use the Desktop shortcut
 ' itself to open Chimera.
 
@@ -8,14 +8,14 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
 
 projectFolder = fso.GetParentFolderName(WScript.ScriptFullName)
-batPath = projectFolder & "\Run Chimera.bat"
+batPath = projectFolder & "\Run Chimera.vbs"
 iconPath = projectFolder & "\frontend\assets\chimera.ico"
 desktopPath = shell.SpecialFolders("Desktop")
 shortcutPath = desktopPath & "\Chimera.lnk"
 
 If Not fso.FileExists(batPath) Then
-    MsgBox "Could not find Run Chimera.bat next to this script." & vbCrLf & _
-           "Make sure this .vbs file stays in the same folder as Run Chimera.bat.", vbCritical, "Chimera"
+    MsgBox "Could not find Run Chimera.vbs next to this script." & vbCrLf & _
+           "Make sure this file stays in the same folder as Run Chimera.vbs.", vbCritical, "Chimera"
     WScript.Quit
 End If
 

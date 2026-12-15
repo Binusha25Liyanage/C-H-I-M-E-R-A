@@ -90,7 +90,7 @@ const SC_SWITCHES = [
   ["wa_auto_send", "Send to WhatsApp automatically", "Reports go to the chats in your delivery rules once saved or approved."],
   ["auto_add_loadings", "Auto add loadings", "Adds loadings in SFA for the chosen territories on schedule (follows Add loading's dry-run switch)."],
   ["auto_loadings", "Distributor loadings", "Daily distributors' pending loadings are read on schedule. Confirming always waits for you."],
-  ["auto_master_sync", "Master data sync", "Itinerary, Territories and Outlet Master from SFA.", true],
+  ["auto_master_sync", "Data Sync", "Scheduled Data Sync jobs (distributor list, active routes, your own items) run at their times."],
   ["auto_distributor_sync", "Distributor list update", "Scheduled updates of the Loadings distributor list from SFA's Users page."],
   ["auto_outlet_updates", "Outlet updates — daily itinerary", "From 23:59 the next day's route of each working territory is read from SFA (catches up if the PC was off)."],
 ];
@@ -112,7 +112,7 @@ document.getElementById("sc-switches").addEventListener("change", async (e) => {
 function renderScJobs() {
   const jobs = SC.ov.jobs;
   document.getElementById("sc-jobs").innerHTML = jobs.length ? `<table class="report-table"><thead><tr>
-      <th style="width:70px">On</th><th>Job</th><th>When</th><th>Next run</th><th>Last fired</th><th style="width:250px"></th></tr></thead><tbody>${jobs.map(j => {
+      <th style="width:70px">On</th><th>Job</th><th>When</th><th>Next run</th><th>Last fired</th><th style="width:340px"></th></tr></thead><tbody>${jobs.map(j => {
       const lf = j.last_fire;
       const ok = lf && /^(success|done)/.test(lf.outcome || "");
       const oc = (lf && lf.outcome) || "";
@@ -127,7 +127,8 @@ function renderScJobs() {
         <td>${esc(j.summary)}</td>
         <td>${j.enabled ? esc(j.next_label || "—") : '<span class="hint">off</span>'}</td>
         <td style="font-size:12px;">${lf ? `${esc(lf.day)} ${esc(lf.slot)}<div class="${ok || /^queued/.test(oc) ? "hint" : "error"}">${fireChip}${esc((fireText || "started").slice(0, 90))}</div>` : '<span class="hint">never</span>'}</td>
-        <td style="text-align:right;white-space:nowrap;"><button class="icon-action" data-run="${j.id}">Run now</button>
+        <td style="text-align:right;white-space:nowrap;"><button class="icon-action" data-run="${j.id}">Run now</button>${scBuildsReports(j)
+          ? `<button class="icon-action" data-rebuild="${j.id}" title="Build this job's reports again and preview them — approve to save and send">Rebuild &amp; preview</button>` : ""}
           <button class="icon-action" data-edit="${j.id}">Edit</button><button class="icon-action danger" data-del="${j.id}">Delete</button></td></tr>`; }).join("")}</tbody></table>`
     : `<p class="hint" style="padding:18px;">No scheduled jobs. Add one to run SFA downloads automatically.</p>`;
 }
@@ -138,6 +139,7 @@ document.getElementById("sc-jobs").addEventListener("click", async (e) => {
     const j = SC.ov.jobs.find(x => String(x.id) === t.dataset.del);
     confirmModal("Delete job", `Delete “${esc(j.name)}”? Its schedule stops; past runs stay in the history.`, "Delete", async () => { await API().delete_schedule_job(j.id); loadSchedules(); refreshClock(); }, true);
   }
+  if (t.dataset.rebuild) { openRebuild(SC.ov.jobs.find(x => String(x.id) === t.dataset.rebuild)); return; }
   if (t.dataset.run) {
     const j = SC.ov.jobs.find(x => String(x.id) === t.dataset.run);
     const r = await API().run_schedule_job_now(j.id);
@@ -157,12 +159,63 @@ document.getElementById("sc-jobs").addEventListener("change", async (e) => {
 });
 document.getElementById("sc-add").addEventListener("click", () => openJobEditor(null));
 
+// ---------------------------------------------------------------- Rebuild & preview (report jobs)
+// Every job type that sends reports to WhatsApp (flagged "whatsapp" in schedule_store.JOB_TYPES) gets the button.
+const scSendsWhatsApp = (jt) => { const t = (SC.ov.job_types || {})[jt];
+  return t ? !!t.whatsapp : (jt === "sfa_downloads" || jt === "rep_attendance" || /^report_/.test(jt)); };
+const scBuildsReports = (j) => scSendsWhatsApp(j.job_type);
+function openRebuild(j) {
+  const att = j.job_type === "rep_attendance";
+  const day = j.options.report_day === "yesterday" ? "yesterday's" : "today's";
+  openModal({ title: `Rebuild & preview — ${j.name}`, body: `
+    <div id="rb-msg"></div>
+    <p class="hint" style="margin-top:0;">${att ? "Builds today's rep attendance images again and opens the review: untick territories to leave out, then send."
+      : `Builds ${day} reports of this job again and opens the preview.`} Nothing is sent until you approve it there.</p>
+    <div class="rb-choice">
+      <button class="btn-primary" id="rb-fast">Rebuild from the data already downloaded</button>
+      <span class="hint">Fast (about 10–30 s) — SFA isn't opened. Use it after changing a setting, a style or entries to leave out.</span>
+      <button class="btn-outline" id="rb-fresh">Download fresh from SFA first</button>
+      <span class="hint">A few minutes — the newest SFA data; the preview opens when the run ends.</span>
+    </div>`,
+    footer: `<button class="btn-outline" onclick="closeModal()">Cancel</button>` });
+  const msg = (h) => { document.getElementById("rb-msg").innerHTML = h; };
+  document.getElementById("rb-fast").onclick = async (e) => {
+    const b = e.currentTarget; b.disabled = true; document.getElementById("rb-fresh").disabled = true;
+    b.innerHTML = '<span class="spinner"></span> Building…';
+    let r;
+    try { r = await API().rebuild_job_reports(j.id, false); } catch (err) { r = { ok: false, message: String(err) }; }
+    if (!r.ok) { b.disabled = false; document.getElementById("rb-fresh").disabled = false; b.textContent = "Rebuild from the data already downloaded";
+      msg(`<div class="problem-box">${esc(r.message)}</div>`); return; }
+    closeModal(true);
+    if (r.kind === "rep_attendance") {                  // its own review: chats, images, untick rows, Send
+      switchView("rep-attendance");
+      if (typeof atSend === "function") await atSend(r.run_id);
+      return;
+    }
+    await openPreview(r.run_id);                        // Approve & send to WhatsApp / Save only / Discard
+    if (typeof refreshBell === "function") refreshBell();
+  };
+  document.getElementById("rb-fresh").onclick = async () => {
+    let r;
+    try { r = await API().rebuild_job_reports(j.id, true); } catch (err) { r = { ok: false, message: String(err) }; }
+    if (!r.ok) { msg(`<div class="problem-box">${esc(r.message)}</div>`); return; }
+    closeModal(true);
+    if (r.open === "rep-attendance") {                  // waits for approval on the Rep Attendance screen
+      switchView("rep-attendance");
+      if (typeof AT !== "undefined") { AT.wasActive = true; if (typeof atStartPoll === "function") atStartPoll(); }
+      return;
+    }
+    if (typeof openMonitor === "function") openMonitor();    // the preview opens by itself when the run ends
+  };
+}
+
 // ---------------------------------------------------------------- job editor
 function openJobEditor(job) {
   const types = SC.ov.job_types;
   SC.draft = job ? JSON.parse(JSON.stringify(job)) : {
     name: "", job_type: "sfa_downloads", frequency: "weekly", times_list: ["10:00"], weekdays: "1111110",
-    month_days_list: ["1"], once_date: SC.ov.today, enabled: true, skip_holidays: true, options: { report_day: "today", profile_ids: [] } };
+    month_days_list: ["1"], once_date: SC.ov.today, enabled: true, skip_holidays: true,
+    options: { report_day: "today", profile_ids: [], review_times: ["10:00"] } };       // new jobs: preview & approve
   const d = SC.draft;
   d.options = d.options || {}; d.options.profile_ids = d.options.profile_ids || [];
   if (!Array.isArray(d.options.review_times)) d.options.review_times = [];
@@ -196,7 +249,12 @@ function openJobEditor(job) {
     document.querySelectorAll("#je-freq button").forEach(b => b.classList.toggle("on", b.dataset.f === f)); renderFreqBody(); };
   document.getElementById("je-time-add").onclick = () => {
     const v = document.getElementById("je-time-input").value; if (!v) return;
-    if (!d.times_list.includes(v)) d.times_list.push(v); d.times_list.sort(); renderJeTimes(); };
+    if (!d.times_list.includes(v)) {
+      d.times_list.push(v);
+      // a new time on a job that sends to WhatsApp starts as "Ask me first" (preview & approve); click to change
+      if (scSendsWhatsApp(d.job_type)) { d.options.review_times = d.options.review_times || []; if (!d.options.review_times.includes(v)) d.options.review_times.push(v); }
+    }
+    d.times_list.sort(); renderJeTimes(); };
   document.getElementById("je-times").onclick = (e) => {
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.ask) {
@@ -233,7 +291,7 @@ function renderFreqBody() {
   }
 }
 function renderJeTimes() {
-  const d = SC.draft, ask = ["sfa_downloads", "rep_attendance"].includes(d.job_type) || d.job_type.startsWith("report_");
+  const d = SC.draft, ask = scSendsWhatsApp(d.job_type);
   const rv = (d.options && d.options.review_times) || [];
   document.getElementById("je-times").innerHTML = d.times_list.map(t => `<span class="time-chip ${ask && rv.includes(t) ? "ask" : ""}">${esc(t)}
       ${ask ? `<button type="button" class="tc-ask" data-ask="${esc(t)}" title="Click to change">${rv.includes(t) ? "&#9995; Ask me first" : "&#10148; Sends automatically"}</button>` : ""}
@@ -256,6 +314,7 @@ function renderJeOpts() {
     return;
   }
   if (d.job_type === "auto_loadings") { renderJeAutoLoadings(d, el); return; }
+  if (d.job_type === "master_sync") { renderJeDataSync(d, el); return; }
   if (d.job_type !== "sfa_downloads") { el.innerHTML = ""; return; }
   const all = !d.options.profile_ids.length;
   d.options.report_kinds = d.options.report_kinds || [];
@@ -311,6 +370,21 @@ function renderJeAutoLoadings(d, el) {
   document.getElementById("je-qty").onchange = (e) => { o.quantities = e.target.value; };
   document.getElementById("je-after").onchange = (e) => { o.after = e.target.value; };
 }
+function renderJeDataSync(d, el) {
+  d.options.items = d.options.items || [];
+  const its = SC.ov.sync_items || [], all = !d.options.items.length;
+  el.innerHTML = `<div class="section-title">What to sync</div>
+    <label class="field">Items <select id="je-smode"><option value="all" ${all ? "selected" : ""}>Every item that is on (Data Sync screen)</option>
+      <option value="pick" ${all ? "" : "selected"}>Only the ones I choose</option></select></label>
+    <div class="detect-list" id="je-sitems" style="margin-top:8px;${all ? "display:none;" : ""}">${its.map(x =>
+      `<label><input type="checkbox" class="je-s" value="${esc(x.key)}" ${d.options.items.includes(x.key) ? "checked" : ""}><b>${esc(x.label)}</b>
+        <span class="muted">${x.builtin ? "built in" : "your item"}${x.enabled ? "" : " · off"}</span></label>`).join("")}</div>
+    <p class="hint" style="margin-top:8px;">Read only — nothing is changed in SFA. Items and the "sync before reports" settings are on the Data Sync screen.</p>`;
+  document.getElementById("je-smode").onchange = (e) => {
+    document.getElementById("je-sitems").style.display = e.target.value === "pick" ? "" : "none";
+    if (e.target.value === "all") { d.options.items = []; document.querySelectorAll(".je-s").forEach(c => { c.checked = false; }); } };
+  document.getElementById("je-sitems").onchange = () => { d.options.items = [...document.querySelectorAll(".je-s:checked")].map(c => c.value); };
+}
 const JE_KINDS = [["early", "Early Bills (before 9 AM)", "Invoices + Sales Orders"], ["sku", "SKU Report", "both Outlet Wise SKU"],
   ["pivot", "Pivot Report", "Invoices + Sales Orders"], ["hourly", "Hourly BC &amp; SV", "Invoices + Sales Orders + Unproductive Visits"]];
 function jeError(msg) {   // shown at the TOP of the pop-up so it can't be missed below the fold
@@ -322,6 +396,10 @@ async function saveJobDraft() {
   jeError("");
   if (document.getElementById("je-pmode") && document.getElementById("je-pmode").value === "pick" && !d.options.profile_ids.length) {
     jeError("Choose at least one report, or pick “All enabled report profiles”."); return;
+  }
+  if (d.job_type === "master_sync" && document.getElementById("je-smode") && document.getElementById("je-smode").value === "pick"
+      && !(d.options.items || []).length) {
+    jeError("Choose at least one item to sync, or pick “Every item that is on”."); return;
   }
   if (d.job_type === "auto_loadings" && !(d.options.distributor_ids || []).length) {
     jeError("Choose at least one distributor (territory) to add loadings for."); return;

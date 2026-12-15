@@ -111,7 +111,37 @@ def next_run_per_job(now=None, settings=None):
     return out
 
 
+def _sync_first(job, slot):
+    """Data Sync before a scheduled report (Data Sync › Before scheduled reports)."""
+    try:
+        import data_sync
+        return data_sync.before_reports(f"{job['name']} {slot}".strip())
+    except Exception as e:
+        return {"ran": True, "ok": False, "stop": False, "message": f"Data Sync couldn't run: {e}"}
+
+
+def _with_sync_note(r, pre):
+    if pre.get("ran") and not pre.get("ok") and isinstance(r, dict):
+        r = dict(r)
+        r["message"] = f"(Data Sync first failed — built with the last synced data: {pre['message']}) " + (r.get("message") or "")
+    return r
+
+
 def _run_job(job, slot, trigger):
+    if job["job_type"] == "sfa_downloads" or SS.JOB_TYPES.get(job["job_type"], {}).get("report"):
+        pre = _sync_first(job, slot)
+        if pre.get("stop"):
+            return {"ok": False, "status": "failed",
+                    "message": "Not built — Data Sync before it failed (Data Sync › If a sync fails: don't build). "
+                               + pre["message"]}
+        return _with_sync_note(_run_report_job(job, slot, trigger), pre)
+    if job["job_type"] == "master_sync":
+        import data_sync
+        return data_sync.run(job["options"].get("items") or None, trigger=f"scheduled {slot}".strip(), wait_s=10 * 60)
+    return _run_other_job(job, slot, trigger)
+
+
+def _run_report_job(job, slot, trigger):
     if job["job_type"] == "sfa_downloads":
         import sfa_automation
         day = date.today() - timedelta(days=1 if job["options"].get("report_day") == "yesterday" else 0)
@@ -135,6 +165,9 @@ def _run_job(job, slot, trigger):
         review = (slot in opts["review_times"]) if "review_times" in opts else None
         return sfa_automation.run_automation(report_date=day.isoformat(), trigger=trigger, slot=slot,
                                              profile_ids=ids, review=review, report_kinds=[kind])
+
+
+def _run_other_job(job, slot, trigger):
     if job["job_type"] == "rep_attendance":
         import rep_attendance_automation
         review = slot in (job["options"].get("review_times") or [])
@@ -147,6 +180,9 @@ def _run_job(job, slot, trigger):
         o = job["options"]
         return loading_auto.add_all(o.get("distributor_ids") or [], o.get("quantities", "suggested"), o.get("after", "ask"),
                                     trigger="scheduled", job_name=job["name"])
+    if job["job_type"] == "itinerary_update":
+        import itinerary_update
+        return itinerary_update.run(trigger=trigger)
     if job["job_type"] == "loadings":
         import loading_automation
         return loading_automation.run_prepare(trigger=trigger)
@@ -172,7 +208,8 @@ def _notify_started(job, slot, today):
         desktop_notify.event("started", "schedule", f"{job['name']} — {slot}",
                              f"Scheduled time reached — {job.get('type_label') or 'job'} is starting now.",
                              action={"sfa_downloads": "automation", "loadings": "loadings", "distributors": "loadings", "auto_loadings": "loadings",
-                                     "rep_attendance": "rep-attendance"}
+                                     "rep_attendance": "rep-attendance", "master_sync": "data-sync",
+                                     "itinerary_update": "itinerary-update"}
                              .get(job["job_type"], "automation" if job["job_type"].startswith("report_") else "schedules"),
                              tag=f"sched-{job['id']}-{today}-{slot}")
     except Exception:

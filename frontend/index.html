@@ -54,6 +54,7 @@
         <button class="nav-btn" data-view="automation" data-tab="profiles"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></svg><span>Report Downloads</span></button>
         <button class="nav-btn" data-view="schedules"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Schedules</span></button>
         <button class="nav-btn" data-view="outlet-updates"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6h11M10 12h11M10 18h11"/><path d="M4 6l1.5 1.5L7 5M4 12l1.5 1.5L7 11M4 18l1.5 1.5L7 17"/></svg><span>Outlet Updates</span><em class="nav-badge" id="nav-ou-badge" style="display:none"></em></button>
+        <button class="nav-btn" data-view="itinerary-update"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/><path d="M7 14h4M7 17h7"/></svg><span>Itinerary Update</span><em class="nav-badge" id="nav-iu-badge" style="display:none"></em></button>
         <button class="nav-btn" data-view="automation" data-tab="history"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l4 2"/></svg><span>Run History</span></button>
         <div class="nav-group">Distribution</div>
         <button class="nav-btn" data-view="loadings"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 4h13v11H1z"/><path d="M14 8h4l3 3v4h-7"/><circle cx="5.5" cy="17.5" r="2"/><circle cx="17.5" cy="17.5" r="2"/></svg><span>Distributor Loadings</span><em class="nav-badge" id="nav-load-badge" style="display:none"></em></button>
@@ -62,7 +63,7 @@
         <div class="nav-group">Delivery</div>
         <button class="nav-btn" data-view="automation" data-tab="whatsapp"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-12.4 7.4L3 21l2.1-5.4A8.4 8.4 0 1 1 21 11.5z"/></svg><span>WhatsApp</span></button>
         <div class="nav-group">Data</div>
-        <button class="nav-btn" data-view="data-sync"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/></svg><span>Data Sync</span><em class="nav-soon">Soon</em></button>
+        <button class="nav-btn" data-view="data-sync"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/></svg><span>Data Sync</span></button>
         <button class="nav-btn" data-view="outlet-master"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l1.5-5h15L21 9"/><path d="M4 9v11h16V9"/><path d="M9 20v-6h6v6"/></svg><span>Outlets &amp; Territories</span><em class="nav-soon">Soon</em></button>
         <button class="nav-btn" data-view="import-data"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 18v-6M9 15l3-3 3 3"/></svg><span>Manual Import</span></button>
         <div class="nav-group">Monitoring</div>
@@ -656,8 +657,9 @@
             </div>
             <div class="card">
               <h3>Schedule &amp; safety</h3>
-              <div class="toggle-row"><div><b>Ask me before confirming</b><p class="hint">Always on &mdash; Chimera never confirms a loading by itself.</p></div>
-                <label class="switch2"><input type="checkbox" checked disabled><span></span></label></div>
+              <div class="toggle-row"><div><b>Always ask me before confirming</b><p class="hint" id="ld-ask-hint">On: every loading waits for your approval —
+                even Auto add loadings jobs set to “Confirm automatically”. Off: each job does what it's set to. Prepare never confirms by itself.</p></div>
+                <label class="switch2"><input type="checkbox" id="ld-always-ask"><span></span></label></div>
               <div id="ld-jobs"></div>
               <div class="form-row" style="margin-top:8px;"><button class="btn-outline" id="ld-add-job">Prepare automatically each morning&hellip;</button>
                 <button class="btn-outline" data-goto="schedules">Open Schedules</button></div>
@@ -808,9 +810,94 @@
             <div style="display:flex;gap:10px;align-items:center;"><button class="btn-primary" id="att-save">Save settings</button><span id="att-save-msg"></span></div>
           </div>
         </section>
+        <section id="view-itinerary-update" class="view" style="display:none;">
+          <div class="ds-head">
+            <p class="hint" style="margin:0;flex:1;">Route wise Target Planner sheets &rarr; the reps' itineraries in SFA. Add the sheets (photo, scan, PDF or Excel),
+              check each one against its picture and approve it, then enter the approved ones in SFA &mdash; the month template once, then each rep's itinerary.</p>
+            <label class="ds-show"><input type="checkbox" id="iu-show"> Show the browser</label>
+            <button class="btn-outline" id="iu-stop" style="display:none;">Stop</button>
+            <button class="btn-outline" id="iu-add">+ Add planner sheets</button>
+            <button class="btn-primary" id="iu-run">Enter approved sheets in SFA</button>
+          </div>
+          <div id="iu-banner"></div>
+          <div id="iu-live"></div>
+          <div class="card">
+            <div class="ds-card-head"><h3>Planner sheets</h3><span class="hint" id="iu-routes"></span></div>
+            <table class="report-table am-table ds-table"><thead><tr><th>Sheet</th><th>Month</th><th>Territory &middot; Rep &middot; Distributor</th><th>Days</th><th>State</th><th></th></tr></thead>
+              <tbody id="iu-plans"></tbody></table>
+          </div>
+          <div class="card">
+            <div class="ds-card-head"><h3>Month template</h3>
+              <div><select id="iu-tm"></select> <button class="btn-outline btn-small" id="iu-tsave">Save</button></div></div>
+            <p class="hint" style="margin:-2px 0 10px;">One per month for everyone. If SFA has no template for the month yet, Chimera makes it from this calendar
+              (click a day to switch Working day &rarr; Holiday &rarr; Poya day). If SFA already has one, it's left as it is.</p>
+            <div id="iu-cal"></div><div id="iu-tmsg"></div>
+          </div>
+          <div class="card">
+            <h3>Settings</h3>
+            <label class="ds-switch"><span class="switch2"><input type="checkbox" id="iu-dry"><span></span></span> <b>Dry run</b> &mdash; fill everything in SFA but don't press SAVE (switch off after testing on the test distributor)</label>
+            <label class="ds-switch" style="margin-top:8px;"><span class="switch2"><input type="checkbox" id="iu-approve"><span></span></span> <b>Approve in SFA</b> after saving (ITINERARY &rsaquo; Itinerary Approval)</label>
+            <div class="form-row" style="margin-top:12px;">
+              <label>Claude API key (reads handwritten sheets)<input type="password" id="iu-key" autocomplete="off"></label>
+              <label>Claude model<input id="iu-model"></label>
+            </div>
+            <p class="hint" style="margin:2px 0 8px;">The key is kept on this PC only (in your Chimera settings folder, never in the project). Each sheet photo is sent to the Claude API to be read.</p>
+            <details><summary class="hint">SFA page addresses</summary>
+              <div class="form-row" style="margin-top:8px;">
+                <label>View Month Template<input id="iu-template_url"></label>
+                <label>Add Month Template<input id="iu-template_create_url"></label>
+              </div>
+              <div class="form-row">
+                <label>Add SR Individual Itinerary<input id="iu-create_url"></label>
+                <label>Itinerary Approval<input id="iu-approval_url"></label>
+              </div></details>
+            <div class="form-row" style="margin-top:12px;">
+              <button class="btn-primary" id="iu-ssave">Save settings</button>
+              <button class="btn-outline" id="iu-template">Download the Excel planner template</button>
+            </div>
+            <div id="iu-smsg"></div>
+          </div>
+          <div class="card">
+            <h3>Recent runs</h3>
+            <table class="report-table am-table"><thead><tr><th>When</th><th>Started by</th><th>Result</th><th></th></tr></thead>
+              <tbody id="iu-runs"></tbody></table>
+          </div>
+        </section>
         <section id="view-data-sync" class="view" style="display:none;">
-          <div class="card"><h3>Data Sync</h3><p class="hint">Planned: download SFA Excels (Itinerary, Territories, Outlet Master and more) on their
-            own schedules and keep Chimera's tables up to date. It will be built once the example Excels and URLs are ready.</p></div>
+          <div class="ds-head">
+            <p class="hint" style="margin:0;flex:1;">Keeps Chimera's copy of SFA data up to date &mdash; read only, nothing is ever changed in SFA.
+              Sync now, on a schedule (Schedules &rsaquo; Data Sync job), and before every scheduled report.</p>
+            <label class="ds-show"><input type="checkbox" id="ds-show"> Show the browser</label>
+            <button class="btn-outline" id="ds-stop" style="display:none;">Stop</button>
+            <button class="btn-primary" id="ds-all">&#8635; Sync everything now</button>
+          </div>
+          <div id="ds-live"></div>
+          <div class="card">
+            <div class="ds-card-head"><h3>Sync items</h3><button class="btn-outline btn-small" id="ds-add">+ Add a sync item</button></div>
+            <table class="report-table am-table ds-table"><thead><tr><th>Item</th><th>What it reads</th><th>Last synced</th><th>Rows</th><th>Result</th><th></th></tr></thead>
+              <tbody id="ds-items"></tbody></table>
+          </div>
+          <div class="card">
+            <h3>Before scheduled reports</h3>
+            <p class="hint" style="margin:-4px 0 12px;">Right before every scheduled report job (SFA report downloads, Early Bills, SKU, Pivot, Hourly &mdash;
+              also Run now on those jobs), Chimera syncs the items ticked here, then builds the report.</p>
+            <label class="ds-switch"><span class="switch2"><input type="checkbox" id="ds-before"><span></span></span> <b>Sync before scheduled reports</b></label>
+            <div class="detect-list" id="ds-before-items" style="margin-top:10px;"></div>
+            <div class="form-row" style="margin-top:12px;">
+              <label>Skip an item synced in the last (minutes) <input type="number" min="0" max="720" id="ds-fresh"></label>
+              <label>If a sync fails
+                <select id="ds-fail"><option value="continue">Build the report with the last synced data</option>
+                  <option value="stop">Don't build the report &mdash; notify me</option></select></label>
+              <button class="btn-primary" id="ds-save" style="align-self:flex-end;">Save</button>
+            </div>
+            <p class="hint" id="ds-before-note"></p>
+            <div id="ds-save-result"></div>
+          </div>
+          <div class="card">
+            <h3>Recent syncs</h3>
+            <table class="report-table am-table"><thead><tr><th>When</th><th>Item</th><th>Started by</th><th>Result</th><th>Rows</th><th></th></tr></thead>
+              <tbody id="ds-history"></tbody></table>
+          </div>
         </section>
         <section id="view-running" class="view" style="display:none;">
           <div class="rn-head">
@@ -831,7 +918,8 @@
 
         <section id="view-activity" class="view" style="display:none;">
           <p class="hint view-intro">Everything Chimera did over a period &mdash; SFA downloads, reports, WhatsApp messages, loadings,
-            itineraries, the distributor list and scheduled jobs &mdash; in one timeline. Read only: nothing here changes SFA.</p>
+            itineraries, the distributor list and scheduled jobs &mdash; in one timeline. Failed WhatsApp sends can be resent and failed
+            downloads or jobs run again from here; nothing here changes SFA (loadings and outlet updates open their own screen).</p>
           <div class="am-bar">
             <div class="seg" id="am-period"><button data-p="today" class="on">Today</button><button data-p="yesterday">Yesterday</button>
               <button data-p="7">Last 7 days</button><button data-p="month">This month</button><button data-p="custom">Custom</button></div>
@@ -839,6 +927,7 @@
               <button class="btn-outline btn-small" id="am-apply">Show</button></span>
             <input type="search" id="am-search" placeholder="Search (distributor, chat, loading number...)">
             <span class="am-spacer"></span>
+            <button class="btn-outline am-retry-all" id="am-retry-all" style="display:none;"></button>
             <button class="btn-outline" id="am-refresh">&#8635; Refresh</button>
             <button class="btn-primary" id="am-export">Export to Excel</button>
           </div>
@@ -1107,6 +1196,23 @@
             <div class="form-row">
               <label>Early Bills Report: bills before <input type="time" id="rs-early_bill_time"></label>
             </div>
+            <div class="rs-exclude">
+              <label>Leave out of every report <span class="hint">(test territories — never in Early Bills, SKU, Pivot or Hourly,
+                not in any manager group's page and not under &ldquo;Unassigned&rdquo;; nothing in SFA changes)</span></label>
+              <div class="ms-chips" id="rs-ex-chips"></div>
+              <div class="rs-ex-add"><input id="rs-ex-input" list="rs-ex-list" placeholder="Territory name as in SFA, e.g. Lakmee TERRITORY">
+                <datalist id="rs-ex-list"></datalist><button type="button" class="btn-outline btn-small" id="rs-ex-add">Add</button></div>
+              <input type="hidden" id="rs-excluded_territories">
+            </div>
+            <div class="form-row">
+              <label>Review SFA entries before building <span class="hint">(Early Bills · SKU · Pivot · Hourly — untick faulty entries; nothing is deleted)</span>
+                <select id="rs-entry_review">
+                  <option value="off">Off — build straight away</option>
+                  <option value="always">Every run</option>
+                  <option value="unusual">Only when Chimera finds something unusual</option>
+                  <option value="first">First run each day</option>
+                </select></label>
+            </div>
             <div class="form-row">
               <label>Default output style
                 <select id="rs-output_style">
@@ -1164,6 +1270,30 @@
           </div>
 
           <div class="tab-panel" id="st-panel-network" style="display:none;">
+          <div class="card">
+            <h3>Wait times</h3>
+            <p class="hint" style="margin:-4px 0 14px;">How long Chimera's browsers wait for SFA and WhatsApp Web before calling it a timeout &mdash;
+              for every process (reports, loadings, rep attendance, itineraries, outlet updates, WhatsApp). On a slow day, raise them
+              instead of letting runs fail. Waiting longer never sends or saves anything twice: only page loads are tried again, never clicks or saves.</p>
+            <div class="form-row">
+              <label>Wait longer
+                <select id="wt-factor">
+                  <option value="1">Normal (1&times;)</option><option value="1.5">1.5&times;</option><option value="2">2&times; &mdash; slow internet</option>
+                  <option value="3">3&times; &mdash; very slow</option><option value="4">4&times; &mdash; the longest</option>
+                </select></label>
+              <label>Page load at least (seconds) <input type="number" min="15" max="600" id="wt-page"></label>
+              <label>When a page load runs out, try again <select id="wt-retries"><option value="0">No</option><option value="1">Once</option>
+                <option value="2">Twice</option><option value="3">3 times</option></select></label>
+            </div>
+            <div class="form-row">
+              <label>WhatsApp: wait for images to upload (seconds) <input type="number" min="60" max="1800" step="30" id="wt-upload"></label>
+              <label>WhatsApp: tries per chat <select id="wt-attempts"><option value="1">1 (no retry)</option><option value="2">2</option>
+                <option value="3">3</option><option value="4">4</option></select></label>
+              <button class="btn-primary" id="wt-save" style="align-self:flex-end;">Save</button>
+            </div>
+            <p class="hint" id="wt-explain"></p>
+            <div id="wt-result"></div>
+          </div>
           <div class="card">
             <h3>Data saver</h3>
             <div class="toggle-row">
@@ -1263,9 +1393,12 @@
   <script src="js/outlet_updates.js"></script>
   <script src="js/rep_sheets.js"></script>
   <script src="js/activity.js"></script>
+  <script src="js/data_sync.js"></script>
+  <script src="js/itinerary_update.js"></script>
   <script src="js/running.js"></script>
   <script src="js/reminders.js"></script>
   <script src="js/rep_attendance.js"></script>
+  <script src="js/entry_review.js"></script>
   <script src="js/about.js"></script>
   <script src="js/shell.js"></script>
   <script src="js/appearance.js"></script>

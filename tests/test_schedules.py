@@ -129,7 +129,7 @@ class ScheduleTest(unittest.TestCase):
 
     def test_validation(self):
         bad = [{"name": ""}, {"times": "25:00"}, {"times": ""}, {"frequency": "weekly", "weekdays": "0000000"},
-               {"frequency": "monthly", "month_days": "32"}, {"job_type": "master_sync"}, {"job_type": "nope"},
+               {"frequency": "monthly", "month_days": "32"}, {"job_type": "visit_state"}, {"job_type": "nope"},
                {"options": {"report_day": "tomorrow"}}]
         for b in bad:
             ok, _, _ = SS.save_job(dict({"name": "x", "frequency": "daily", "times": "10:00"}, **b))
@@ -221,6 +221,71 @@ class ScheduleTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RebuildAndPreviewTest(unittest.TestCase):
+    """Schedules › Rebuild & preview: the job's reports again, waiting for approval (nothing sent until approved)."""
+
+    def test_rebuild_from_downloaded_data_and_fresh(self):
+        import types
+        from unittest import mock
+        try:
+            import webview  # noqa: F401
+        except ImportError:
+            sys.modules["webview"] = types.SimpleNamespace(OPEN_DIALOG=0, windows=[])
+        import api
+        import report_pipeline
+        import sfa_automation
+        a = api.Api()
+        ok, msg, job = SS.save_job({"name": "t sales", "job_type": "sfa_downloads", "frequency": "daily", "times": "12:15",
+                                    "options": {"report_kinds": ["sku", "pivot"], "report_day": "yesterday"}})
+        self.assertTrue(ok, msg)
+        ok, msg, early = SS.save_job({"name": "t early", "job_type": "report_early", "frequency": "daily", "times": "09:00",
+                                      "options": {}})
+        self.assertTrue(ok, msg)
+        built = {"run_id": 41, "status": "pending_review", "reports": [{"kind": "sku", "label": "SKU Report", "ok": True},
+                                                                      {"kind": "pivot", "label": "Pivot Report", "ok": False,
+                                                                       "reason": "Missing input(s): Invoices"}]}
+        with mock.patch.object(report_pipeline, "run_reports", return_value=built) as rr:
+            r = a.rebuild_job_reports(job["id"])
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["run_id"], 41)
+            self.assertEqual(rr.call_args.kwargs["kinds"], ["sku", "pivot"])
+            self.assertTrue(rr.call_args.kwargs["review"])                       # waits for approval
+            self.assertEqual(rr.call_args.args[0], (datetime.now().date() - timedelta(days=1)).isoformat())
+            self.assertEqual(r["skipped"], ["Pivot Report: Missing input(s): Invoices"])
+            a.rebuild_job_reports(early["id"])
+            self.assertEqual(rr.call_args.kwargs["kinds"], ["early"])
+        with mock.patch.object(report_pipeline, "run_reports",
+                               return_value={"run_id": None, "reports": [{"kind": "sku", "label": "SKU Report", "ok": False,
+                                                                          "reason": "Missing input(s): Invoices"}]}):
+            r = a.rebuild_job_reports(job["id"])
+            self.assertFalse(r["ok"])
+            self.assertIn("Download fresh from SFA first", r["message"])
+        with mock.patch.object(sfa_automation, "start_background", return_value={"ok": True}) as sb:
+            r = a.rebuild_job_reports(job["id"], True)
+            self.assertTrue(r["ok"])
+            self.assertTrue(sb.call_args.kwargs["review"])
+            self.assertEqual(sb.call_args.kwargs["report_kinds"], ["sku", "pivot"])
+        import rep_attendance_automation as RA
+        ok, msg, att = SS.save_job({"name": "t att", "job_type": "rep_attendance", "frequency": "daily", "times": "20:30",
+                                    "options": {}})
+        with mock.patch.object(RA, "rebuild", return_value={"ok": True, "run_id": 9, "message": "Images ready."}) as rb:
+            r = a.rebuild_job_reports(att["id"])
+            self.assertEqual((r["ok"], r["run_id"], r["kind"]), (True, 9, "rep_attendance"))
+            self.assertEqual(rb.call_args.args[0], date.today().isoformat())
+        with mock.patch.object(RA, "start_background", return_value={"ok": True}) as sb:
+            r = a.rebuild_job_reports(att["id"], True)
+            self.assertEqual(r["open"], "rep-attendance")
+            self.assertTrue(sb.call_args.kwargs["review"])                       # waits for approval, then sends
+        ok, msg, ld = SS.save_job({"name": "t ld", "job_type": "loadings", "frequency": "daily", "times": "05:00",
+                                   "options": {}})
+        self.assertFalse(a.rebuild_job_reports(ld["id"])["ok"])                 # doesn't send to WhatsApp
+        # every job type that sends to WhatsApp is flagged (Rebuild & preview, new times ask first)
+        self.assertEqual({k for k, t in SS.JOB_TYPES.items() if t.get("whatsapp")},
+                         {"sfa_downloads", "report_early", "report_sku", "report_pivot", "report_hourly", "rep_attendance"})
+        for j in (job, early, att, ld):
+            SS.delete_job(j["id"])
 
 
 class RunNowEveryJobTypeTest(unittest.TestCase):

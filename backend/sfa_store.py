@@ -39,6 +39,8 @@ DEFAULT_SETTINGS = {
     "early_bill_time": "09:00",     # Early Bills Report: bills created before this time (Synchronized / Not synced yet)
     "output_style": "classic",      # classic (SalesPulse look) | professional (Chimera) | both
     "delivery_mode": "save",        # save = save straight away | preview = hold for review before saving/sending
+    "excluded_territories": "",     # one per line: never in Early Bills / SKU / Pivot / Hourly (test territories)
+    "entry_review": "off",          # review SFA entries before building: off | always | unusual | first (entry_review.py)
     "output_folder": "",            # where saved reports go ('' = Documents-like default under ~/Chimera/exports)
 }
 
@@ -129,6 +131,24 @@ def init_schema():
 # ---------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------
+    import entry_review                  # what's left out of a day's reports (Review SFA entries)
+    entry_review.init_schema()
+
+
+def _squash(s):
+    return "".join(ch for ch in str(s or "").lower() if ch.isalnum())
+
+
+def excluded_territories(settings=None):
+    """Territories left out of every report (Settings › Report Rules) — compared without case, spaces or dashes."""
+    s = settings or get_settings()
+    return {_squash(x) for x in (s.get("excluded_territories") or "").splitlines() if x.strip()}
+
+
+def is_excluded(territory, excluded):
+    return bool(excluded) and _squash(territory) in excluded
+
+
 def get_settings():
     conn = db.get_connection()
     rows = dict(conn.execute("SELECT key, value FROM report_settings").fetchall())
@@ -168,6 +188,17 @@ def save_settings(values):
                     os.remove(probe)
                 except OSError as e:
                     return False, f"Chimera can't save reports in that folder: {e}"
+        elif k == "excluded_territories":
+            names = [x.strip() for x in str(values[k]).replace(",", "\n").splitlines() if x.strip()]
+            seen, keep = set(), []
+            for n in names:
+                if _squash(n) not in seen:
+                    seen.add(_squash(n))
+                    keep.append(n)
+            v = "\n".join(keep)
+        elif k == "entry_review":
+            if v not in ("off", "always", "unusual", "first"):
+                return False, "Review entries: choose Off, Every run, Only when something looks unusual, or First run each day."
         elif k == "delivery_mode":
             if v not in ("save", "preview", "preview_first"):
                 return False, "Choose 'Save straight away', 'Preview every run' or 'Preview the first run of each day'."

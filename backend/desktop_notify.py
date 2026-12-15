@@ -37,7 +37,7 @@ APP_NAME = "Chimera"
 KINDS = ("started", "approval", "finished", "failed")
 SOURCES = {"reports": "Daily reports", "loadings": "Distributor loadings", "itinerary": "Itineraries",
            "outlets": "Outlet updates", "attendance": "Rep attendance", "distributors": "Distributor list", "whatsapp": "WhatsApp",
-           "schedule": "Schedules", "chimera": "Chimera"}
+           "schedule": "Schedules", "chimera": "Chimera", "datasync": "Data Sync", "itupdate": "Itinerary update"}
 ICON_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend", "assets", "chimera-logo-round.png")
 DATA_DIR = os.path.join(os.path.expanduser("~"), "Chimera", "data")
 REQUEST_FILE = os.path.join(DATA_DIR, "open_request.json")
@@ -229,6 +229,8 @@ def take_open_request():
 # ---------------------------------------------------------------------------
 RUN_WORDS = {
     # source: (what it is, screen to open)
+    "datasync": ("Data Sync", "data-sync"),
+    "itupdate": ("Itinerary update", "itinerary-update"),
     "reports": ("SFA reports", "automation"),
     "loadings:prepare": ("Reading loadings for approval", "loadings"),
     "loadings:confirm": ("Confirming loadings in SFA", "loadings"),

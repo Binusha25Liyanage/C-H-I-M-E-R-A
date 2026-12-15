@@ -297,10 +297,50 @@ _STOP = threading.Event()
 _THREAD = {"t": None}
 
 
+def use_quiet_launcher():
+    """Desktop shortcuts that still open "Run Chimera.bat" (the black command window) are switched to
+    "Run Chimera.vbs", which opens Chimera without it. Only Chimera's own shortcuts; once; harmless if none."""
+    if not IS_WIN or getattr(sys, "frozen", False):
+        return 0
+    root = _app_root()
+    bat, vbs = os.path.join(root, "Run Chimera.bat"), os.path.join(root, "Run Chimera.vbs")
+    if not os.path.isfile(vbs):
+        return 0
+    sh = None
+    try:
+        sh = _Shell()
+        lines = sh.run(
+            "$d = [Environment]::GetFolderPath('Desktop'); "
+            "Get-ChildItem -LiteralPath $d -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object { "
+            "$l = $sh.CreateShortcut($_.FullName); Write-Output ($_.FullName + '|' + $l.TargetPath) }")
+        n = 0
+        for ln in lines:
+            if "|" not in ln:
+                continue
+            lnk, target = ln.split("|", 1)
+            if os.path.normcase(os.path.abspath(target.strip() or ".")) == os.path.normcase(bat):
+                sh.run(f"$l = $sh.CreateShortcut({_ps_quote(lnk)}); $l.TargetPath = {_ps_quote(vbs)}; "
+                       f"$l.WorkingDirectory = {_ps_quote(root)}; $l.Save()")
+                n += 1
+        if n:
+            log.info("Switched %d desktop shortcut(s) to Run Chimera.vbs (no command window).", n)
+        return n
+    except Exception as e:
+        log.info("Desktop shortcut not switched to the quiet launcher: %s", e)
+        return 0
+    finally:
+        if sh:
+            try:
+                sh.close()
+            except Exception:
+                pass
+
+
 def start_in_app():
     """Called when Chimera opens: glitch while it's open (mode "open"), or make sure the helper runs ("always")."""
     if not IS_WIN:
         return
+    threading.Thread(target=use_quiet_launcher, daemon=True, name="quiet-launcher").start()
     try:
         apply_mode()
     except Exception as e:

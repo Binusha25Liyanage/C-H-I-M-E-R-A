@@ -33,6 +33,9 @@ from datetime import datetime
 import openpyxl
 
 
+WHOLE_RETURN = "Whole Return"     # sfa_bills.status of an invoice returned in full on delivery
+
+
 class ExportError(Exception):
     """Raised when a file can't be used — always with a human-readable reason."""
 
@@ -352,6 +355,15 @@ def normalise_bills(export):
             amount = to_number(r.get("FINAL NET AMOUNT"))
             kind, so_no = "INV", to_str(r.get("SO NUMBER"))
             status = to_str(r.get("DELIVERY"))
+            # A whole return on delivery: SFA shows FINAL NET AMOUNT 0 (the return note takes it all back).
+            # It isn't a sale, so the reports don't count it as a bill.
+            odr = to_str(r.get("ON DELIVERY RETURN")).lower()
+            try:
+                returned = to_number(r.get("RETURN NOTE AMOUNT"))
+            except ValueError:
+                returned = 0.0
+            if "whole" in odr or (amount == 0 and returned > 0):
+                status = WHOLE_RETURN
         else:
             doc = to_str(r.get("SO NUMBER") or r.get("INV NUMBER"))
             created_date = to_iso_date(r.get("CREATED TAB DATE") or r.get("CREATED DATE"))

@@ -37,6 +37,7 @@ images and the tests use exactly the same numbers.
 from collections import defaultdict
 
 import db
+import sfa_exports as X
 import sfa_store
 
 UNASSIGNED = "Unassigned"
@@ -47,8 +48,13 @@ def _fmt_time(minutes):
 
 
 def _group_index():
-    """territory -> (group, 'Van'|'Pre'), plus the ordered group map."""
+    """territory -> (group, 'Van'|'Pre'), plus the ordered group map. Left-out territories (Settings › Report
+    Rules) aren't in any group, so they get no row anywhere."""
     groups = sfa_store.get_groups()
+    ex = sfa_store.excluded_territories()
+    if ex:
+        groups = {g: [(t, m) for t, m in terrs if not sfa_store.is_excluded(t, ex)] for g, terrs in groups.items()}
+        groups = {g: v for g, v in groups.items() if v}
     index = {}
     for g, terrs in groups.items():
         for t, model in terrs:
@@ -72,6 +78,43 @@ def _focus_matcher(focus):
 
 
 # ---------------------------------------------------------------------------
+# Whole returns (an invoice returned in full on delivery: FINAL NET AMOUNT 0)
+# ---------------------------------------------------------------------------
+def whole_returns(date):
+    """Bill numbers (and their SO numbers) of invoices returned in full on delivery."""
+    conn = db.get_connection()
+    rows = conn.execute("SELECT bill_no, so_number FROM sfa_bills WHERE bill_date=? AND kind='INV' AND status=?",
+                        (date, X.WHOLE_RETURN)).fetchall()
+    conn.close()
+    return {n for r in rows for n in r if n}
+
+
+def _with_so_numbers(date, bill_nos):
+    """The SKU export may list an invoice by its SO number: include those too."""
+    if not bill_nos:
+        return set()
+    conn = db.get_connection()
+    rows = conn.execute("SELECT bill_no, so_number FROM sfa_bills WHERE bill_date=?", (date,)).fetchall()
+    conn.close()
+    out = set(bill_nos)
+    out.update(so for no, so in rows if no in bill_nos and so)
+    return out
+
+
+def _drop_left_out_territories(rows, territory_of):
+    """Removes rows of territories on Settings › Report Rules › Leave out of every report (in place).
+    Returns a note for the report, or ''."""
+    ex = sfa_store.excluded_territories()
+    if not ex:
+        return ""
+    gone = sorted({territory_of(r) for r in rows if sfa_store.is_excluded(territory_of(r), ex)})
+    if not gone:
+        return ""
+    rows[:] = [r for r in rows if not sfa_store.is_excluded(territory_of(r), ex)]
+    return "Left out (Settings › Report Rules): " + ", ".join(gone)
+
+
+# ---------------------------------------------------------------------------
 # Bills (shared by Pivot and Hourly)
 # ---------------------------------------------------------------------------
 def get_bills(date):
@@ -83,16 +126,33 @@ def get_bills(date):
     conn = db.get_connection()
     rows = conn.execute(
         """SELECT bill_no, kind, so_number, territory, customer, amount, created_time, minutes,
-                  dataset, territory_source
+                  dataset, territory_source, status
            FROM sfa_bills WHERE bill_date=?""", (date,)).fetchall()
     conn.close()
     cols = ["bill_no", "kind", "so_number", "territory", "customer", "amount",
-            "created_time", "minutes", "dataset", "territory_source"]
+            "created_time", "minutes", "dataset", "territory_source", "status"]
     bills = [dict(zip(cols, r)) for r in rows]
+    _drop_left_out_territories(bills, lambda b: b["territory"])     # not noted on the images (managers see them)
+    import entry_review                  # entries you left out in "Review SFA entries" (nothing is deleted)
+    left_out = entry_review.excluded(date)["bill"]
+    if left_out:
+        before = len(bills)
+        bills = [b for b in bills if b["bill_no"] not in left_out]
+        if before != len(bills):
+            _left_out_note = f"{before - len(bills)} bill(s) left out by you in Review entries."
+        else:
+            _left_out_note = ""
+    else:
+        _left_out_note = ""
     invoiced_sos = {b["so_number"] for b in bills if b["kind"] == "INV" and b["so_number"]}
     deduped = [b for b in bills if not (b["kind"] == "SO" and b["bill_no"] in invoiced_sos)]
-    notes = []
-    dropped = len(bills) - len(deduped)
+    notes = [_left_out_note] if _left_out_note else []
+    whole = [b for b in bills if b["kind"] == "INV" and (b.get("status") or "") == X.WHOLE_RETURN]
+    if whole:       # returned in full on delivery (final net 0): not a sale, so not a bill
+        deduped = [b for b in deduped if b not in whole]
+        notes.append(f"{len(whole)} invoice(s) returned in full on delivery are not counted as bills: "
+                     + ", ".join(b["bill_no"] for b in whole[:5]) + ("…" if len(whole) > 5 else ""))
+    dropped = len(bills) - len(deduped) - len(whole)
     if dropped:
         notes.append(f"{dropped} sales order(s) already invoiced were counted once (as the invoice).")
     no_time = [b for b in deduped if b["minutes"] is None]
@@ -115,13 +175,31 @@ def build_sku_report(date, settings=None):
 
     conn = db.get_connection()
     lines = conn.execute(
-        "SELECT territory, bill_no, product, value, units, dataset FROM sfa_sku_lines WHERE line_date=?",
+        "SELECT territory, bill_no, product, value, units, dataset, product_code FROM sfa_sku_lines WHERE line_date=?",
         (date,)).fetchall()
+    whole = whole_returns(date)          # invoices returned in full on delivery (+ their SO numbers)
+    import entry_review                  # left out in "Review SFA entries": the line itself, or its whole bill
+    ex = entry_review.excluded(date)
+    # Leaving out a whole return takes its sale AND SFA's separate return note out together (matched by
+    # entry_review.return_note_pairs). One whose return note can't be matched is kept — dropping only the sale
+    # would make the value negative.
+    pairs = entry_review.return_note_pairs(date) if ex["bill"] & whole else {}
+    ex_bills = _with_so_numbers(date, ex["bill"])
+    for inv in ex["bill"] & whole:
+        if inv in pairs:
+            ex_bills.add(pairs[inv])
+        else:
+            ex_bills -= _with_so_numbers(date, {inv})
+    if ex_bills or ex["sku"]:
+        lines = [r for r in lines if r[1] not in ex_bills and entry_review.sku_key(r[1], r[6], r[2]) not in ex["sku"]]
+    lines = [r[:6] for r in lines]
+    _drop_left_out_territories(lines, lambda r: r[0])
     loaded = {r[0] for r in conn.execute(
         "SELECT dataset FROM sfa_datasets WHERE data_date=? AND dataset IN ('sku_van','sku_pre')", (date,))}
     conn.close()
 
     per_terr = defaultdict(lambda: defaultdict(lambda: {"lines": 0, "value": 0.0, "focus": False}))
+    not_bills = set()                    # a whole return, or a return note (negative): value counts, bill doesn't
     for terr, bill, product, value, units, _ds in lines:
         b = per_terr[terr or ""][bill]
         b["lines"] += 1
@@ -137,12 +215,16 @@ def build_sku_report(date, settings=None):
         for t, model in terrs:
             bills = per_terr.get(t, {})
             negative = [no for no, b in bills.items() if b["value"] < 0]
+            # Bills = real sales: a whole-returned invoice and SFA's return note (negative) aren't bills;
+            # their values still count, so the sales figure stays net of the return.
+            real = {no: b for no, b in bills.items() if no not in whole and b["value"] > 0}
+            not_bills.update(no for no in bills if no not in real)
             rows.append({
                 "territory": t, "model": model,
-                "bills": len(bills),
+                "bills": len(real),
                 "value": round(sum(b["value"] for b in bills.values()), 2),
-                "small_bills": sum(1 for b in bills.values() if b["lines"] < small_n),
-                "focus_bills": sum(1 for b in bills.values() if b["focus"]),
+                "small_bills": sum(1 for b in real.values() if b["lines"] < small_n),
+                "focus_bills": sum(1 for b in real.values() if b["focus"]),
                 "negative_bills": negative,
                 "has_data": bool(bills),
             })
@@ -172,6 +254,9 @@ def build_sku_report(date, settings=None):
     if neg:
         notes.append("Returns / negative bills present in: " + ", ".join(t for _, t in neg)
                      + " — values shown are net of the return.")
+    if not_bills:
+        notes.append(f"{len(not_bills)} return(s) (whole returns / return notes) are not counted as bills; their values "
+                     "are still netted.")
     return {"ok": True, "date": date, "small_n": small_n, "focus_label": s["focus_product"],
             "groups": out_groups, "notes": notes, "inputs_loaded": sorted(loaded)}
 
@@ -334,7 +419,12 @@ def build_hourly_report(date, settings=None):
 
     bills, notes = get_bills(date)
     conn = db.get_connection()
-    unprod = conn.execute("SELECT territory, minutes FROM sfa_unproductive WHERE visit_date=?", (date,)).fetchall()
+    unprod = conn.execute("SELECT territory, minutes, unproductive_no FROM sfa_unproductive WHERE visit_date=?",
+                          (date,)).fetchall()
+    import entry_review
+    _ex_unp = entry_review.excluded(date)["unp"]
+    unprod = [(t, m) for t, m, no in unprod if no not in _ex_unp]
+    _drop_left_out_territories(unprod, lambda r: r[0])
     loaded = {r[0] for r in conn.execute(
         "SELECT dataset FROM sfa_datasets WHERE data_date=? AND dataset IN ('invoices','sales_orders','unproductive')",
         (date,))}

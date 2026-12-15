@@ -12,9 +12,48 @@ bridge from api.py so JavaScript in that page can call real Python code.
 import logging
 import os
 import sys
-import webview
 
-from api import Api
+
+def _quiet_console():
+    """Started without a console window (Run Chimera.vbs, pythonw, a notification click): Python has nowhere to
+    print, so its output and any crash go to ~/Chimera/logs/console.log instead (kept under 2 MB)."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    log_dir = os.path.join(os.path.expanduser("~"), "Chimera", "logs")
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+        path = os.path.join(log_dir, "console.log")
+        if os.path.exists(path) and os.path.getsize(path) > 2 * 1024 * 1024:
+            os.replace(path, path + ".old")
+        f = open(path, "a", encoding="utf-8", buffering=1, errors="replace")
+        f.write(f"\n===== Chimera started {__import__('datetime').datetime.now():%Y-%m-%d %H:%M:%S} "
+                f"({' '.join(sys.argv[1:]) or 'window'}) =====\n")
+        sys.stdout = sys.stdout or f
+        sys.stderr = sys.stderr or f
+    except OSError:
+        pass
+
+
+def _write_crash(exc_text):
+    """Run Chimera.vbs shows this in its message box if Chimera fails to start."""
+    try:
+        log_dir = os.path.join(os.path.expanduser("~"), "Chimera", "logs")
+        os.makedirs(log_dir, exist_ok=True)
+        with open(os.path.join(log_dir, "last_crash.txt"), "w", encoding="utf-8") as f:
+            f.write(exc_text)
+    except OSError:
+        pass
+
+
+_quiet_console()
+try:
+    import webview
+
+    from api import Api
+except Exception:                       # a missing package / broken file: say why, even with no window
+    import traceback as _tb
+    _write_crash(_tb.format_exc())
+    raise
 
 
 class _DisposedFilter(logging.Filter):
@@ -239,6 +278,24 @@ def set_window_icon(window, icon_path=None):
 
 
 def main():
+    _quiet_console()
+    try:
+        _main()
+    except SystemExit:
+        raise
+    except BaseException:
+        import traceback
+        text = traceback.format_exc()
+        _write_crash(text)
+        try:
+            logging.error("Chimera stopped with an error:\n%s", text)
+            print(text, file=sys.stderr)
+        except Exception:
+            pass
+        sys.exit(1)
+
+
+def _main():
     # Windows Task Scheduler launches "Chimera.exe --scheduled": run the due
     # SFA automation headless and exit, without opening a window.
     # The always-on desktop icon helper (Settings › Customize Appearance › Desktop icon: "Always").

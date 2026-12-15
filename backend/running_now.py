@@ -25,7 +25,9 @@ PROCESSES = [
     ("loadings", "Distributor loadings", "loading_automation"),
     ("itinerary", "Itineraries", "itinerary_automation"),
     ("outlets", "Outlet updates (rep sheets)", "sequence_automation"),
+    ("itupdate", "Itinerary update (planner sheets)", "itinerary_update"),
     ("attendance", "Rep attendance", "rep_attendance_automation"),
+    ("datasync", "Data Sync", "data_sync"),
 ]
 KIND_WORDS = {
     "loadings": {"prepare": "Reading loadings for approval", "confirm": "Confirming loadings in SFA",
@@ -35,7 +37,9 @@ KIND_WORDS = {
     "outlets": {"routes": "Reading SFA's route list", "sequence": "Rep sheets — reading / saving in SFA"},
     "attendance": {"attendance": "Rep attendance — download, images, WhatsApp",
                    "backfill": "Rep attendance — reading earlier days from SFA"},
-    "whatsapp": {"send": "Sending reports", "reminder": "Sending reminders", "attendance": "Sending rep attendance", "test": "Sending a test message",
+    "datasync": {"sync": "Syncing SFA data into Chimera"},
+    "itupdate": {"update": "Entering planner sheets in SFA"},
+    "whatsapp": {"send": "Sending reports", "finish": "Finishing uploads that were still going", "reminder": "Sending reminders", "attendance": "Sending rep attendance", "test": "Sending a test message",
                  "link": "Linking WhatsApp", "chats": "Loading your chats"},
 }
 

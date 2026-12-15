@@ -27,10 +27,96 @@ function openModal({ title, body, footer = "", size = "", onClose = null, minimi
   const mb = document.getElementById("modal-min"); if (mb) mb.style.display = minimise ? "" : "none";
 }
 
-// ---- Minimise a preview popup to a bar at the bottom right, and bring it back exactly as it was ----
-// The popup's contents (and everything wired to its buttons) are moved aside, not rebuilt — so nothing is
-// regenerated. One preview at a time: minimising another replaces the bar.
-const MINI = { saved: null };
+// ---- Minimise: pop-ups become small Chimera icons on the edge of the window ----
+// Several can be minimised at once (jobs run side by side): each is an icon with a live status badge —
+// a spinning ring while its process runs, ✓ when it finished, ! when it failed, a yellow dot when it waits
+// for your approval. Drag the icons anywhere (the place is remembered); click one to bring it back.
+// A preview's contents are moved aside, not rebuilt; a live run pop-up is simply opened again.
+const MINI = { saved: null, items: [], poll: null, last: {} };
+function miniPos() { try { return JSON.parse(localStorage.getItem("chimeraDockPos") || "null"); } catch (e) { return null; } }
+function miniSavePos(p) { try { localStorage.setItem("chimeraDockPos", JSON.stringify(p)); } catch (e) {} }
+function miniDock() {
+  let dock = document.getElementById("mini-dock");
+  if (!dock) {
+    dock = document.createElement("div"); dock.id = "mini-dock"; document.body.appendChild(dock);
+    const p = miniPos();
+    if (p) { dock.style.left = p.x + "px"; dock.style.top = p.y + "px"; dock.style.right = "auto"; dock.style.transform = "none"; }
+    // drag anywhere; a click (no real movement) opens the icon under the mouse
+    dock.addEventListener("pointerdown", (e) => {
+      if (e.target.closest(".mini-x")) return;
+      const r = dock.getBoundingClientRect(), sx = e.clientX, sy = e.clientY; let moved = false;
+      const mv = (ev) => {
+        if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 5) return;
+        moved = true; dock.classList.add("dragging");
+        const x = Math.max(0, Math.min(window.innerWidth - r.width, r.left + ev.clientX - sx));
+        const y = Math.max(0, Math.min(window.innerHeight - r.height, r.top + ev.clientY - sy));
+        Object.assign(dock.style, { left: x + "px", top: y + "px", right: "auto", transform: "none" });
+      };
+      const up = (ev) => {
+        document.removeEventListener("pointermove", mv); document.removeEventListener("pointerup", up);
+        dock.classList.remove("dragging");
+        if (moved) { const b = dock.getBoundingClientRect(); miniSavePos({ x: b.left, y: b.top });
+                     dock.classList.toggle("tips-right", b.left < 360); return; }
+        const it = ev.target.closest(".mini-item"); if (it) miniOpen(it.dataset.key);
+      };
+      document.addEventListener("pointermove", mv); document.addEventListener("pointerup", up);
+    });
+  }
+  return dock;
+}
+function miniRender() {
+  const dock = miniDock();
+  dock.style.display = MINI.items.length ? "flex" : "none";
+  dock.innerHTML = MINI.items.map(it => {
+    const st = MINI.last[it.process] || {};
+    return `<div class="mini-item ${st.cls || ""}" data-key="${esc(it.key)}">
+      <div class="mini-tip"><span class="mini-label"><b>${esc(it.label)}</b>${st.text ? `<br><span class="mini-st">${esc(st.text)}</span>` : ""}</span>
+        <button class="mini-x" data-x="${esc(it.key)}" title="Close it">&times;</button></div>
+      <button class="mini-open" title="${esc(it.label)} — click to open, drag to move">
+        <img src="assets/chimera-logo-round.png" alt="" onerror="this.replaceWith(Object.assign(document.createElement('b'),{textContent:'C'}))">
+        <span class="mini-badge"></span></button></div>`; }).join("");
+  dock.classList.toggle("tips-right", dock.getBoundingClientRect().left < 360);   // dragged to the left: tips open rightwards
+  dock.querySelectorAll(".mini-x").forEach(b => b.onclick = (e) => { e.stopPropagation(); miniRemove(b.dataset.x, true); });
+  if (MINI.items.some(i => i.process) && !MINI.poll) { MINI.poll = setInterval(miniTick, 2500); miniTick(); }
+}
+async function miniTick() {
+  if (!MINI.items.some(i => i.process)) { clearInterval(MINI.poll); MINI.poll = null; return; }
+  let d; try { d = await API().get_running_now(); } catch (e) { return; }
+  let changed = false;
+  for (const p of d.running || []) {
+    const r = p.result || {}, msg = r.message || "";
+    const st = p.active ? { cls: p.pause === "paused" ? "st-paused" : "st-run", text: p.pause === "paused" ? "Paused" : (p.title + (p.total ? ` — ${p.done}/${p.total}` : "")) }
+      : !p.result ? {} : /waiting for your approval|approval/i.test(msg) && !/^0 /.test(msg) ? { cls: "st-ask", text: msg }
+      : r.ok === false || ["failed", "cancelled"].includes(r.status) ? { cls: "st-fail", text: msg || "Failed" } : { cls: "st-ok", text: msg || "Finished" };
+    const before = MINI.last[p.id] || {};
+    if (before.cls !== st.cls || before.text !== st.text) { MINI.last[p.id] = st; changed = true;
+      if (before.cls === "st-run" && st.cls && st.cls !== "st-run") MINI.flash = p.id; }
+  }
+  if (changed) { miniRender(); if (MINI.flash) { const el = document.querySelector(`.mini-item.${MINI.last[MINI.flash].cls}`); if (el) el.classList.add("flash"); MINI.flash = null; } }
+}
+function miniAdd(item) {                    // {key, label, onOpen, onClose, process}
+  MINI.items = MINI.items.filter(i => i.key !== item.key).concat([item]);
+  miniRender();
+}
+function miniRemove(key, closing = false) {
+  const it = MINI.items.find(i => i.key === key); if (!it) return;
+  MINI.items = MINI.items.filter(i => i.key !== key);
+  if (closing && it.onClose) it.onClose();
+  miniRender();
+}
+function miniOpen(key) {
+  const it = MINI.items.find(i => i.key === key); if (!it) return;
+  MINI.items = MINI.items.filter(i => i.key !== key); miniRender();
+  it.onOpen();
+}
+// A live-run pop-up's Minimise button: close the pop-up, keep an icon that opens it again.
+function minimiseLive(key, label, process, reopen, btn) {
+  if (btn && btn.textContent.trim() === "Close") { closeModal(); return; }
+  closeModal();
+  miniAdd({ key, label, process, onOpen: reopen });
+}
+window.minimiseLive = minimiseLive; window.miniAdd = miniAdd;
+
 function minimiseModal() {
   if (!AU.minLabel) return;
   const keep = (id) => { const f = document.createDocumentFragment(); const el = document.getElementById(id);
@@ -39,23 +125,15 @@ function minimiseModal() {
                  body: keep("modal-body"), footer: keep("modal-footer"), onClose: AU.onClose, label: AU.minLabel };
   AU.onClose = null;                              // minimising isn't closing
   document.getElementById("modal-backdrop").style.display = "none";
-  let dock = document.getElementById("mini-dock");
-  if (!dock) { dock = document.createElement("div"); dock.id = "mini-dock"; document.body.appendChild(dock); }
-  // A tiny Chimera icon on the right edge of the window; hover shows what it is, click brings it back.
-  dock.innerHTML = `<div class="mini-tip"><span class="mini-label">${esc(MINI.saved.label)}</span>
-                      <button class="mini-x" title="Close it">&times;</button></div>
-                    <button class="mini-open" title="${esc(MINI.saved.label)} — click to open it again">
-                      <img src="assets/chimera-logo-round.png" alt="Chimera"></button>`;
-  dock.style.display = "flex";
-  dock.querySelector(".mini-open").onclick = restoreModal;
-  dock.querySelector(".mini-x").onclick = () => { const cb = MINI.saved && MINI.saved.onClose; MINI.saved = null;
-                                                  dock.style.display = "none"; if (cb) cb(); };
+  const saved = MINI.saved;
+  miniAdd({ key: "preview", label: saved.label, onOpen: restoreModal,
+            onClose: () => { const cb = saved.onClose; if (MINI.saved === saved) MINI.saved = null; if (cb) cb(); } });
 }
 function restoreModal() {
   const s = MINI.saved; if (!s) return;
   if (document.getElementById("modal-backdrop").style.display === "flex") closeModal(true);
   MINI.saved = null;
-  document.getElementById("mini-dock").style.display = "none";
+  MINI.items = MINI.items.filter(i => i.key !== "preview"); miniRender();
   const m = document.getElementById("modal"); m.className = s.cls;
   document.getElementById("modal-title").textContent = s.title;
   const b = document.getElementById("modal-body"), f = document.getElementById("modal-footer");
@@ -448,7 +526,7 @@ function openMonitor() {
   openModal({ title: "Live run", size: "xl", body: `<div id="pause-note-reports"></div><div id="mon-body"><span class="spinner"></span> Starting…</div>`,
     footer: `<button class="btn-stop left" id="mon-cancel">&#9632; Stop now</button>${pauseBtnHtml("reports", "")}<button class="btn-outline" id="mon-min">Minimise</button>`,
     onClose: () => { AU.monitorOpen = false; } });
-  document.getElementById("mon-min").onclick = () => closeModal();
+  document.getElementById("mon-min").onclick = (e) => minimiseLive("live-reports", "Live run — SFA reports", "reports", openMonitor, e.target);
   document.getElementById("mon-cancel").onclick = () => openStopNow();
   startPolling();
 }
@@ -459,7 +537,15 @@ function renderMonitor(s) {
   const total = lanes.length * STEP_ORDER.length || 1;
   const done = lanes.reduce((a, l) => a + STEP_ORDER.filter(x => ["done", "skipped"].includes(l.steps[x]) || (["failed", "cancelled", "empty"].includes(l.status))).length, 0);
   const pct = s.active ? Math.min(99, Math.round(100 * done / total)) : 100;
-  const phase = { starting: "Starting…", logging_in: "Logging in to SFA…", downloading: "Downloading reports…", generating: "Building reports…", sending: "Sending to WhatsApp…", done: "Finished" }[s.phase] || s.phase;
+  const phase = { starting: "Starting…", logging_in: "Logging in to SFA…", downloading: "Downloading reports…", review: "Waiting for your entry review…", generating: "Building reports…", sending: "Sending to WhatsApp…", done: "Finished" }[s.phase] || s.phase;
+  const erq = s.entry_review;           // Review SFA entries: the run waits for you
+  let erBox = document.getElementById("mon-er");
+  if (erq && !erBox) { erBox = document.createElement("div"); erBox.id = "mon-er"; el.parentNode.insertBefore(erBox, el); }
+  if (erBox) erBox.innerHTML = erq ? `<div class="er-banner"><b>Review the downloaded entries before the reports are built.</b>
+      <span>Untick any faulty entries (test bills, wrong amounts…) — they're left out of today's reports.</span>
+      <button class="btn-primary" id="mon-er-open">Review entries</button></div>` : "";
+  const erb = document.getElementById("mon-er-open");
+  if (erb) erb.onclick = () => openEntryReview(erq.day, erq.kinds, { requestId: erq.id, onDone: () => setTimeout(openMonitor, 300) });
   let gen = "";
   const rr = s.result && s.result.report_run;
   if (rr) gen = `<div class="section-title">Reports built</div><ul class="result-list">${rr.reports.map(r => r.ok

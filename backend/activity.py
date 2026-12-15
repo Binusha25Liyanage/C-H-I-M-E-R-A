@@ -26,7 +26,7 @@ import db
 PROCESSES = {
     "downloads": "SFA downloads", "reports": "Reports built", "whatsapp": "WhatsApp", "loadings": "Distributor loadings",
     "distributors": "Distributor list", "itinerary": "Itineraries", "outlets": "Outlet updates", "attendance": "Rep attendance",
-    "schedules": "Schedules",
+    "schedules": "Schedules", "datasync": "Data Sync", "itupdate": "Itinerary update",
 }
 STATE_LABEL = {
     "pending_approval": "Read — waiting for approval", "nothing_pending": "Nothing pending", "failed": "Read failed",
@@ -44,7 +44,7 @@ def _status(s):
         return "fail"
     if s in ("running", "pending_review", "confirming", "pending_approval"):
         return "running" if s in ("running", "confirming") else "warn"
-    if s in ("partial", "cancelled", "skipped", "missing", "busy"):
+    if s in ("partial", "cancelled", "skipped", "missing", "busy", "pending", "partly_sent"):
         return "warn"
     return "info"
 
@@ -81,6 +81,43 @@ def _num(v):
         return 0.0
 
 
+def _wa_rows(lo, hi):
+    rows = _q("SELECT id, report_run_id, chat_name, files, status, message, sent_at, planned, retry_of, detail "
+              "FROM wa_deliveries WHERE sent_at BETWEEN ? AND ? ORDER BY sent_at", (lo, hi))
+    if rows or not _q("SELECT 1 FROM wa_deliveries LIMIT 1"):
+        return rows
+    return [r + (None, None, None) for r in _q(        # older database (before Details were kept)
+        "SELECT id, report_run_id, chat_name, files, status, message, sent_at FROM wa_deliveries "
+        "WHERE sent_at BETWEEN ? AND ? ORDER BY sent_at", (lo, hi))]
+
+
+def wa_fixed():
+    """Failed deliveries that a later resend delivered (directly or through a resend of a resend)."""
+    parent = {did: rof for did, rof in _q("SELECT id, retry_of FROM wa_deliveries WHERE retry_of IS NOT NULL")}
+    fixed = set()
+    for (did,) in _q("SELECT id FROM wa_deliveries WHERE retry_of IS NOT NULL AND status IN ('sent', 'pending')"):
+        p, seen = parent.get(did), set()
+        while p and p not in seen:
+            fixed.add(p)
+            seen.add(p)
+            p = parent.get(p)
+    return fixed
+
+
+def failed_deliveries(d_from=None, d_to=None, run_id=None):
+    """Report deliveries that failed and weren't put right by a resend (ids), for Resend / Retry all."""
+    fixed = wa_fixed()
+    resent = {r for (r,) in _q("SELECT retry_of FROM wa_deliveries WHERE retry_of IS NOT NULL")}
+    if run_id is not None:
+        rows = _q("SELECT id FROM wa_deliveries WHERE report_run_id=? AND status='failed'", (int(run_id),))
+    else:
+        _a, _b, lo, hi = _range(d_from, d_to)
+        rows = _q("SELECT id FROM wa_deliveries WHERE sent_at BETWEEN ? AND ? AND status='failed' "
+                  "AND report_run_id IS NOT NULL", (lo, hi))
+    # a failure already resent (and failed again) is represented by its newest resend
+    return [i for (i,) in rows if i not in fixed and i not in resent]
+
+
 def events(d_from=None, d_to=None):
     a, b, lo, hi = _range(d_from, d_to)
     out = []
@@ -89,26 +126,62 @@ def events(d_from=None, d_to=None):
             "WHERE started_at BETWEEN ? AND ? ORDER BY started_at", (lo, hi)):
         ls = _j(lanes, [])
         ok = sum(1 for l in ls if isinstance(l, dict) and l.get("status") in ("done", "empty"))
-        out.append({"time": st, "process": "downloads", "status": _status(status), "trigger": trig + (f" {slot}" if slot else ""),
-                    "title": f"SFA downloads for {rd}" + (f" — {ok}/{len(ls)} reports" if ls else ""),
-                    "detail": msg or "", "ref": {"source": "automation", "id": rid}})
+        ev = {"time": st, "process": "downloads", "status": _status(status), "trigger": trig + (f" {slot}" if slot else ""),
+              "title": f"SFA downloads for {rd}" + (f" — {ok}/{len(ls)} reports" if ls else ""),
+              "detail": msg or "", "ref": {"source": "automation", "id": rid}}
+        if ev["status"] in ("fail", "warn") and status not in ("running", "cancelled"):
+            ev["rerun"] = {"label": "Download again", "source": "automation", "id": rid}
+        out.append(ev)
     for rid, st, fin, rd, trig, status, folder, summ in _q(
             "SELECT id, started_at, finished_at, report_date, trigger, status, folder, summary FROM report_runs "
             "WHERE started_at BETWEEN ? AND ? ORDER BY started_at", (lo, hi)):
         s = _j(summ, {})
         names = [r.get("label") or r.get("kind") for r in s.get("reports", []) if isinstance(r, dict) and r.get("ok")]
         label = {"pending_review": "waiting for approval", "discarded": "discarded"}.get(status, status)
-        out.append({"time": st, "process": "reports", "status": _status(status), "trigger": trig,
-                    "title": f"Reports for {rd} — {label}", "detail": ", ".join(n for n in names if n) or (s.get("review_note") or ""),
-                    "ref": {"source": "report", "id": rid}})
-    for did, rr, chat, files, status, msg, at in _q(
-            "SELECT id, report_run_id, chat_name, files, status, message, sent_at FROM wa_deliveries "
-            "WHERE sent_at BETWEEN ? AND ? ORDER BY sent_at", (lo, hi)):
+        ev = {"time": st, "process": "reports", "status": _status(status), "trigger": trig,
+              "title": f"Reports for {rd} — {label}", "detail": ", ".join(n for n in names if n) or (s.get("review_note") or ""),
+              "ref": {"source": "report", "id": rid}}
+        bad = failed_deliveries(run_id=rid)
+        if status == "pending_review":         # missed the approval pop-up: review it from here
+            ev["rerun"] = {"label": "Review & approve", "preview": rid}
+        elif bad:
+            ev["detail"] += f" · WhatsApp failed for {len(bad)} chat(s)"
+            ev["rerun"] = {"label": f"Resend to {len(bad)} chat(s)", "source": "report", "id": rid}
+        elif status == "failed":
+            ev["rerun"] = {"label": "Download again", "source": "report_redo", "id": rid}
+        out.append(ev)
+    fixed = wa_fixed()
+    for did, rr, chat, files, status, msg, at, planned, retry_of, det in _wa_rows(lo, hi):
         if (msg or "").startswith("Reminder:"):
             continue                                   # shown once per reminder below
-        out.append({"time": at, "process": "whatsapp", "status": _status(status), "trigger": "",
-                    "title": f"WhatsApp → {chat}: {files} file(s) {status}", "detail": msg or "",
-                    "ref": {"source": "whatsapp", "id": did}})
+        d = _j(det, {})
+        tries = len(d.get("tries") or [])
+        st = _status(status)
+        if status == "skipped":
+            st = "info" if ("normal" in (msg or "") or (msg or "") == "No matching report pages.") else "warn"
+        if st == "fail" and did in fixed:
+            st = "fixed"
+        if status == "sent":
+            title = f"WhatsApp → {chat}: {files}" + (f" of {planned}" if planned and planned != files else "") + " file(s) sent"
+            title += f" on try {tries}" if tries > 1 else ""
+        elif status == "failed":
+            title = (f"WhatsApp → {chat}: not sent — {files} of {planned} file(s) went" if planned else
+                     f"WhatsApp → {chat}: not sent") + (f" after {tries} tries" if tries > 1 else "")
+        elif status == "pending":
+            title = f"WhatsApp → {chat}: still uploading ({files} of {planned or '?'} file(s) handed over)"
+        elif status == "skipped":
+            title = f"WhatsApp → {chat}: nothing to send"
+        else:
+            title = f"WhatsApp → {chat}: {files} file(s) {status}"
+        if retry_of:
+            title += " (resend)"
+        if st == "fixed":
+            title += " — resent ✓"
+        ev = {"time": at, "process": "whatsapp", "status": st, "trigger": "resend" if retry_of else "",
+              "title": title, "detail": msg or "", "ref": {"source": "whatsapp", "id": did}}
+        if status in ("failed", "pending") and rr is not None and did not in fixed:
+            ev["rerun"] = {"label": "Resend", "source": "whatsapp", "id": did}
+        out.append(ev)
     for sid, name, send_at, rep, status, chats, msg, at in _q(
             "SELECT s.id, COALESCE(r.name, 'Reminder'), s.send_at, s.report_time, s.status, s.chats, s.message, s.at "
             "FROM wa_reminder_sends s LEFT JOIN wa_reminders r ON r.id=s.reminder_id WHERE s.at BETWEEN ? AND ? "
@@ -129,14 +202,20 @@ def events(d_from=None, d_to=None):
         proc = "distributors" if kind == "sync" else "loadings"
         title = {"prepare": "Loadings read (prepare)", "confirm": "Loadings confirmed in SFA", "add": "Add loading",
                  "sync": "Distributor list update"}.get(kind, kind)
-        out.append({"time": st, "process": proc, "status": _status(status), "trigger": trig, "title": title,
-                    "detail": msg or "", "ref": {"source": "loading", "id": rid}})
+        ev = {"time": st, "process": proc, "status": _status(status), "trigger": trig, "title": title,
+              "detail": msg or "", "ref": {"source": "loading", "id": rid}}
+        if ev["status"] == "fail":     # SFA writes: never redone from here — open the screen to check and redo
+            ev["rerun"] = {"label": "Open Loadings", "open": "loadings"}
+        out.append(ev)
     for rid, kind, st, trig, tday, status, msg in _q(
             "SELECT id, kind, started_at, trigger, target_day, status, message FROM ou_runs "
             "WHERE started_at BETWEEN ? AND ? ORDER BY started_at", (lo, hi)):
-        out.append({"time": st, "process": "itinerary", "status": _status(status), "trigger": trig,
-                    "title": ("Itinerary read" if kind == "itinerary" else "Territories detected") + (f" — for {tday}" if tday else ""),
-                    "detail": msg or "", "ref": {"source": "itinerary", "id": rid}})
+        ev = {"time": st, "process": "itinerary", "status": _status(status), "trigger": trig,
+              "title": ("Itinerary read" if kind == "itinerary" else "Territories detected") + (f" — for {tday}" if tday else ""),
+              "detail": msg or "", "ref": {"source": "itinerary", "id": rid}}
+        if ev["status"] == "fail":
+            ev["rerun"] = {"label": "Open Outlet Updates", "open": "outlet-updates"}
+        out.append(ev)
     # Outlet updates: rep sheets received / decided / saved, and the SFA runs behind them
     src = {"upload": "uploaded", "whatsapp": "from WhatsApp", "gsheet": "from Google Sheets"}
     for (sid, rec, source, sender, fname, route, code, terr, state, msg, dec, by, applied, dry) in _q(
@@ -180,14 +259,46 @@ def events(d_from=None, d_to=None):
                                f"{c.get('logged_out', 0)} logged out" + (f" · {c['not_logged_in']} not logged in"
                                                                          if c.get("working") else "") + ". " if c else "")
                               + (msg or ""), "ref": {"source": "attendance", "id": rid}})
+        if state in ("send_failed", "partly_sent"):
+            out[-1]["rerun"] = {"label": "Resend", "source": "attendance", "id": rid}
+        elif status in ("failed", "interrupted"):
+            out[-1]["rerun"] = {"label": "Open Rep Attendance", "open": "rep-attendance"}
     jobs = {r[0]: r[1] for r in _q("SELECT id, name FROM schedule_jobs")}
     for jid, day, slot, at, trig, outcome in _q(
             "SELECT job_id, day, slot, fired_at, trigger, outcome FROM schedule_fires WHERE fired_at BETWEEN ? AND ? "
             "ORDER BY fired_at", (lo, hi)):
         o = outcome or ""
         st = "fail" if o.lower().startswith(("fail", "error")) else "warn" if o.lower().startswith(("skip", "missed")) else "ok"
-        out.append({"time": at, "process": "schedules", "status": st, "trigger": trig,
-                    "title": f"{jobs.get(jid, f'Job #{jid}')} — {slot}", "detail": o, "ref": {"source": "schedule", "id": jid}})
+        ev = {"time": at, "process": "schedules", "status": st, "trigger": trig,
+              "title": f"{jobs.get(jid, f'Job #{jid}')} — {slot}", "detail": o, "ref": {"source": "schedule", "id": jid}}
+        if st in ("fail", "warn") and jid in jobs:
+            ev["rerun"] = {"label": "Run job now", "source": "schedule", "id": jid}
+        out.append(ev)
+    try:
+        sync = _q("SELECT id, item_key, item_label, trigger, started_at, status, row_count, message FROM sync_runs "
+                  "WHERE started_at BETWEEN ? AND ? ORDER BY started_at", (lo, hi))
+    except Exception:
+        sync = []                                       # older database: Data Sync not set up yet
+    for rid, key, label, trig, st, status, n, msg in sync:
+        ev = {"time": st, "process": "datasync", "status": "info" if status == "skipped" else _status(status),
+              "trigger": trig, "title": f"Data Sync — {label}" + (f": {n} row(s)" if n is not None and status == "done" else
+                                                                   " (fresh enough, skipped)" if status == "skipped" else ""),
+              "detail": msg or "", "ref": {"source": "datasync", "id": rid}}
+        if ev["status"] == "fail":
+            ev["rerun"] = {"label": "Sync again", "source": "datasync", "id": rid}
+        out.append(ev)
+    try:
+        iu = _q("SELECT id, started_at, trigger, dry_run, status, message FROM ip_runs WHERE started_at BETWEEN ? AND ? "
+                "ORDER BY started_at", (lo, hi))
+    except Exception:
+        iu = []                                         # older database: Itinerary Update not set up yet
+    for rid, st, trig, dry, status, msg in iu:
+        ev = {"time": st, "process": "itupdate", "status": "info" if status == "nothing" else _status(status),
+              "trigger": trig, "title": "Itinerary update — planner sheets to SFA" + (" (dry run)" if dry else ""),
+              "detail": msg or "", "ref": {"source": "itupdate", "id": rid}}
+        if ev["status"] in ("fail", "warn"):
+            ev["rerun"] = {"label": "Open Itinerary Update", "open": "itinerary-update"}
+        out.append(ev)
     out.sort(key=lambda e: e["time"] or "", reverse=True)
     return out
 
@@ -271,7 +382,9 @@ def overview(d_from=None, d_to=None, process="all", q=""):
             per_day[k][e["process"]] += 1
     conf = [r for r in lds if r["state"] == "confirmed"]
     kpis = {"events": len(ev), "ok": sum(e["status"] == "ok" for e in ev), "failed": sum(e["status"] == "fail" for e in ev),
-            "warn": sum(e["status"] == "warn" for e in ev),
+            "warn": sum(e["status"] == "warn" for e in ev), "fixed": sum(e["status"] == "fixed" for e in ev),
+            "info": sum(e["status"] in ("info", "running") for e in ev),
+            "wa_failed": len(failed_deliveries(a, b)),
             "by_process": by_process,
             "loadings_confirmed": len(conf), "loadings_amount": round(sum(r["amount"] for r in conf), 2),
             "loadings_qty": round(sum(r["qty"] for r in conf), 2),
@@ -290,6 +403,15 @@ def overview(d_from=None, d_to=None, process="all", q=""):
 def detail(source, rid):
     """Full text for one event (its log), for the details pop-up / Copy."""
     rid = int(rid)
+    if source == "itupdate":
+        r = _q("SELECT log, message FROM ip_runs WHERE id=?", (rid,))
+        return (r[0][0] or r[0][1] or "") if r else ""
+    if source == "datasync":
+        try:
+            import data_sync
+            return data_sync.run_log(rid)
+        except Exception:
+            return ""
     if source == "automation":
         try:
             import automation_store as AS
@@ -359,9 +481,73 @@ def detail(source, rid):
         r = _q("SELECT log, message FROM seq_runs WHERE id=?", (rid,))
         return (r[0][0] or r[0][1] or "") if r else ""
     if source == "whatsapp":
-        r = _q("SELECT chat_name, files, status, message, sent_at, report_run_id FROM wa_deliveries WHERE id=?", (rid,))
-        return (f"{r[0][4]} — {r[0][0]}: {r[0][1]} file(s), {r[0][2]}\nReport run #{r[0][5]}\n{r[0][3] or ''}") if r else ""
+        return _wa_detail(rid)
     return ""
+
+
+WA_RESULT = {"sent": "sent", "failed": "FAILED", "uploading": "handed to WhatsApp, still uploading", "stopped": "stopped"}
+
+
+def _wa_detail(rid):
+    r = _q("SELECT chat_name, files, status, message, sent_at, report_run_id, detail, planned, retry_of FROM wa_deliveries "
+           "WHERE id=?", (rid,))
+    if not r:
+        r = [x + (None, None, None) for x in _q("SELECT chat_name, files, status, message, sent_at, report_run_id "
+                                                "FROM wa_deliveries WHERE id=?", (rid,))]
+    if not r:
+        return ""
+    chat, files, status, msg, at, run_id, det, planned, retry_of = r[0]
+    d = _j(det, {})
+    out = [f"WhatsApp → {chat}",
+           f"Result: {status.upper()} at {(at or '').replace('T', ' ')}"
+           + (f" — {files} of {planned} file(s) went" if planned else f" — {files} file(s)"),
+           f"Report run #{run_id}" if run_id else "Not a report run (rep attendance, reminder or test message)"]
+    if retry_of:
+        out.append(f"This was a resend of delivery #{retry_of}.")
+    later = _q("SELECT id, status, sent_at FROM wa_deliveries WHERE retry_of=? ORDER BY id", (rid,))
+    for lid, lst, lat in later:
+        out.append(f"Resent later (#{lid}) at {(lat or '').replace('T', ' ')} — {lst}")
+    if msg:
+        out += ["", msg]
+    if not d:
+        out += ["", "(No step-by-step record: this delivery is from before Chimera kept one.)"]
+        return "\n".join(out)
+    out += ["", f"Wait times: {d.get('waits', '')}; uploads up to {d.get('upload_wait_s', '?')} s.",
+            f"Took {d.get('total_s', 0):.0f} s in all, {len(d.get('tries') or [])} tr{'y' if len(d.get('tries') or []) == 1 else 'ies'}."]
+    for t in d.get("tries") or []:
+        out += ["", f"── Try {t.get('n')} {('(' + t['why'] + ') ') if t.get('why') else ''}— {t.get('start', '')} → "
+                    f"{t.get('end', '?')} ({t.get('secs', 0):.0f} s): {WA_RESULT.get(t.get('result'), t.get('result') or '?')}"]
+        for st in t.get("steps") or []:
+            mark = {"warn": "!", "error": "✗"}.get(st.get("level"), " ")
+            out.append(f"  {st.get('t', '')}  +{st.get('s', 0):>5.1f}s {mark} {st.get('what', '')}")
+        if t.get("error"):
+            out.append(f"  ✗ {t['error']}")
+        for x in t.get("shots") or []:
+            out.append(f"  Screenshot: {x}")
+        for x in t.get("dumps") or []:
+            out.append(f"  Page details: {x}")
+    return "\n".join(out)
+
+
+def detail_files(source, rid):
+    """Screenshots / page details of one event that still exist on this PC (buttons in the Details pop-up)."""
+    paths = []
+    if source == "whatsapp":
+        r = _q("SELECT message, detail FROM wa_deliveries WHERE id=?", (int(rid),)) or \
+            [x + (None,) for x in _q("SELECT message FROM wa_deliveries WHERE id=?", (int(rid),))]
+        if r:
+            d = _j(r[0][1], {})
+            for t in d.get("tries") or []:
+                paths += (t.get("shots") or []) + (t.get("dumps") or [])
+            paths += re.findall(r"[A-Za-z]:\\[^()\n]*?\.(?:png|txt)", r[0][0] or "")
+    seen, out = set(), []
+    for p in paths:
+        p = p.strip()
+        if p and p not in seen and os.path.isfile(p):
+            seen.add(p)
+            out.append({"path": p, "name": os.path.basename(p),
+                        "kind": "screenshot" if p.lower().endswith(".png") else "page details"})
+    return out
 
 
 def export_excel(d_from=None, d_to=None, process="all", q="", folder=None):

@@ -175,12 +175,13 @@ async def _shot(page, run_id, name):
         return None
 
 
-async def _search(page, cfg, url, territory, year, month, idx, timeout_ms):
-    LIVE.step(idx, "open", "active")
+async def _search(page, cfg, url, territory, year, month, idx, timeout_ms, live=None):
+    L = live or LIVE        # itinerary_update.py reuses this with its own progress
+    L.step(idx, "open", "active")
     await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
     await SA._settle(page)
     if await SA._ensure_logged_in(page, cfg, timeout_ms):
-        LIVE.log("Session had expired in this tab — logged in again.", lane=territory)
+        L.log("Session had expired in this tab — logged in again.", lane=territory)
         await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
         await SA._settle(page)
     deadline = time.time() + timeout_ms / 1000
@@ -188,16 +189,16 @@ async def _search(page, cfg, url, territory, year, month, idx, timeout_ms):
         if time.time() > deadline:
             raise StepError("open", "View SR Individual Itinerary opened but the 'Territory' filter never appeared — "
                                     "check the itinerary page address in Outlet Updates › Settings.")
-        if LIVE.cancelled():
+        if L.cancelled():
             raise Cancelled()
         await page.wait_for_timeout(400)
-    LIVE.step(idx, "open", "done")
-    LIVE.step(idx, "filters", "active")
+    L.step(idx, "open", "done")
+    L.step(idx, "filters", "active")
     filters = [{"label": "Year", "type": "text", "value": str(year)},
                {"label": "Month", "type": "dropdown", "value": OS.MONTHS[month - 1]},
                {"label": "Territory", "type": "dropdown", "value": territory}]
     for f in filters:
-        if await LIVE.checkpoint():
+        if await L.checkpoint():
             raise Cancelled()
         if f["label"] == "Year":
             ctrl, _k = await SA._find_field(page, "Year")
@@ -207,9 +208,9 @@ async def _search(page, cfg, url, territory, year, month, idx, timeout_ms):
             await SA.fill_filter(page, f, date.today().isoformat())
         except SA.StepError as e:
             raise StepError("filters", e.message)
-    LIVE.log(f"Year {year} · {OS.MONTHS[month - 1].title()} · Territory {territory}", lane=territory)
-    LIVE.step(idx, "filters", "done")
-    LIVE.step(idx, "search", "active")
+    L.log(f"Year {year} · {OS.MONTHS[month - 1].title()} · Territory {territory}", lane=territory)
+    L.step(idx, "filters", "done")
+    L.step(idx, "search", "active")
     btn, _lbl, seen = await SA._find_button(page, "SEARCH", 10000)
     if btn is None:
         raise StepError("search", "No SEARCH button found. Buttons on the page: " + ("; ".join(seen[:12]) or "none"))
@@ -224,39 +225,40 @@ async def _search(page, cfg, url, territory, year, month, idx, timeout_ms):
             continue
         if res["table"] or res.get("empty"):
             break
-        if LIVE.cancelled():
+        if L.cancelled():
             raise Cancelled()
     ctrl, _k = await SA._find_field(page, "Territory")
     shown = (await SA._control_text(ctrl)).strip() if ctrl is not None else ""
     if shown and territory.lower() not in shown.lower():
         raise StepError("search", f"SFA's Territory filter showed '{shown}' instead of '{territory}' after SEARCH — "
                                   "results not used.")
-    LIVE.step(idx, "search", "done")
+    L.step(idx, "search", "done")
     return res or {"table": False, "rows": []}
 
 
-async def _read_month(context, cfg, url, territory, year, month, idx, opts):
+async def _read_month(context, cfg, url, territory, year, month, idx, opts, live=None):
     """One territory, one month. Returns (status, days, info)."""
+    L = live or LIVE
     page = await context.new_page()
     try:
-        res = await _search(page, cfg, url, territory, year, month, idx, opts["timeout_ms"])
+        res = await _search(page, cfg, url, territory, year, month, idx, opts["timeout_ms"], live=L)
         want = OS.MONTHS[month - 1]
         rows = [r for r in res["rows"] if (not r["month"] or OS.parse_month_value(r["month"]) == month)
                 and (not r["year"] or r["year"] == str(year))]
         if not rows:
             for s in ("calendar", "read"):
-                LIVE.step(idx, s, "skipped")
+                L.step(idx, s, "skipped")
             return "missing", {}, {"message": f"SFA has no {want.title()} {year} itinerary for {territory} yet."}
         if len(rows) > 1:
             named = [r for r in rows if territory.lower() in r["rep"].lower()]
             if len(named) != 1:
                 raise StepError("search", f"SFA listed {len(rows)} itineraries for {territory} "
                                           f"({', '.join(r['rep'] for r in rows[:6])}) — Chimera won't guess which is right.")
-            LIVE.log(f"{len(rows)} itineraries listed — using {named[0]['rep']} (its name matches {territory}).",
+            L.log(f"{len(rows)} itineraries listed — using {named[0]['rep']} (its name matches {territory}).",
                      lane=territory, level="warn")
             rows = named
         row = rows[0]
-        LIVE.step(idx, "calendar", "active")
+        L.step(idx, "calendar", "active")
         target = page
         el = page.locator(f"[data-chimera-eye='{row['eye']}']").first
         if not row["eye"] or not await el.count():
@@ -276,15 +278,15 @@ async def _read_month(context, cfg, url, territory, year, month, idx, opts):
                 continue
             if len(raw.get("days") or []) >= 28:
                 break
-            if LIVE.cancelled():
+            if L.cancelled():
                 raise Cancelled()
-        LIVE.step(idx, "calendar", "done")
-        LIVE.step(idx, "read", "active")
+        L.step(idx, "calendar", "done")
+        L.step(idx, "read", "active")
         days = parse_calendar(raw or {}, year, month)
         h = (raw or {}).get("header") or {}
         if target is not page:
             await target.close()
-        LIVE.step(idx, "read", "done")
+        L.step(idx, "read", "done")
         return "ok", days, {"rep": h.get("rep") or row["rep"], "distributor": h.get("distributor", ""),
                             "sfa_url": (raw or {}).get("url", "")}
     finally:

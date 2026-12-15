@@ -18,6 +18,7 @@ const VIEW_META = {
   "loadings": ["Distribution", "Distributor Loadings"],
   "rep-attendance": ["Attendance", "Rep Attendance"],
   "data-sync": ["Data", "Data Sync"],
+  "itinerary-update": ["Automation", "Itinerary Update"],
   "activity": ["Monitoring", "Activity Monitor"],
   "running": ["Monitoring", "Running now"],
   "outlet-master": ["Data", "Outlets & Territories"],
@@ -67,6 +68,8 @@ function switchView(view, tab) {
   if (view === "loadings" && window.loadLoadings) window.loadLoadings();
   if (view === "outlet-updates" && window.loadOutletUpdates) window.loadOutletUpdates();
   if (view === "activity" && window.loadActivity) window.loadActivity();
+  if (window.onDataSyncView) window.onDataSyncView(view === "data-sync");
+  if (window.onItineraryUpdateView) window.onItineraryUpdateView(view === "itinerary-update");
   if (window.onRunningView) window.onRunningView(view === "running");
   if (view === "rep-attendance" && window.loadRepAttendance) window.loadRepAttendance();
   if (view === "automation" && tab && window.selectAutomationTab) window.selectAutomationTab(tab);
@@ -474,6 +477,9 @@ document.getElementById("dr-generate-btn").addEventListener("click", async () =>
   const btn = document.getElementById("dr-generate-btn");
   const kinds = Array.from(document.querySelectorAll(".dr-kind:checked")).map(c => c.value);
   if (kinds.length === 0) { el.innerHTML = "<p class='hint'>Tick at least one report.</p>"; return; }
+  if (window.reviewBeforeGenerate && !(await reviewBeforeGenerate(drDate(), kinds))) {   // Review SFA entries (optional)
+    el.innerHTML = "<p class='hint'>Cancelled — nothing was built.</p>"; return;
+  }
   el.innerHTML = "<p class='hint'>Generating…</p>";
   btn.disabled = true;
   try {
@@ -522,14 +528,40 @@ document.getElementById("dr-runs-refresh").addEventListener("click", loadRuns);
 // ---------------- Settings: report rules + manager groups ----------------
 const RS_KEYS = ["first_bill_time", "gap_red_minutes", "pivot_bill_count", "small_bill_lines", "focus_product",
   "hourly_start_hour", "hourly_end_hour", "separate_early_bucket",
-  "van_bc_target", "van_sv_target", "pre_bc_target", "pre_sv_target", "output_style", "early_bill_time"];
+  "van_bc_target", "van_sv_target", "pre_bc_target", "pre_sv_target", "output_style", "early_bill_time", "entry_review",
+  "excluded_territories"];
 
 async function loadReportSettings() {
   try {
     const s = await window.pywebview.api.get_report_settings();
     RS_KEYS.forEach(k => { const el = document.getElementById("rs-" + k); if (el && s[k] !== undefined) el.value = s[k]; });
+    rsExRender(s.known_territories || []);
   } catch (err) { console.error(err); }
 }
+// "Leave out of every report": chips kept in the hidden #rs-excluded_territories (one per line), saved with Save.
+function rsExList() { return (document.getElementById("rs-excluded_territories").value || "").split("\n").map(x => x.trim()).filter(Boolean); }
+function rsExRender(known) {
+  const list = rsExList();
+  document.getElementById("rs-ex-chips").innerHTML = list.map((t, i) =>
+    `<span class="ms-chip">${escapeHtml(t)}<button type="button" data-rs-ex="${i}" title="Put back in reports">×</button></span>`).join("")
+    || '<span class="empty-note">None — every territory with data is in the reports.</span>';
+  if (known) document.getElementById("rs-ex-list").innerHTML = known.map(t => `<option value="${escapeHtml(t)}">`).join("");
+}
+document.getElementById("rs-ex-add").addEventListener("click", () => {
+  const inp = document.getElementById("rs-ex-input"), v = inp.value.trim(); if (!v) return;
+  const list = rsExList();
+  if (!list.some(x => x.toLowerCase() === v.toLowerCase())) list.push(v);
+  document.getElementById("rs-excluded_territories").value = list.join("\n");
+  inp.value = ""; rsExRender();
+  document.getElementById("rs-result").innerHTML = '<p class="hint">Press Save to apply.</p>';
+});
+document.getElementById("rs-ex-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); document.getElementById("rs-ex-add").click(); } });
+document.getElementById("rs-ex-chips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-rs-ex]"); if (!b) return;
+  const list = rsExList(); list.splice(Number(b.dataset.rsEx), 1);
+  document.getElementById("rs-excluded_territories").value = list.join("\n"); rsExRender();
+  document.getElementById("rs-result").innerHTML = '<p class="hint">Press Save to apply.</p>';
+});
 document.getElementById("rs-save-btn").addEventListener("click", async () => {
   const values = {};
   RS_KEYS.forEach(k => { values[k] = document.getElementById("rs-" + k).value; });
@@ -678,7 +710,41 @@ function fmtBytes(n) {
   if (n < 1073741824) return `${(n / 1048576).toFixed(n < 10485760 ? 2 : 1)} MB`;
   return `${(n / 1073741824).toFixed(2)} GB`;
 }
+function wtExplain() {
+  const f = Number(document.getElementById("wt-factor").value || 1), p = Number(document.getElementById("wt-page").value || 60);
+  const r = Number(document.getElementById("wt-retries").value || 0), up = Number(document.getElementById("wt-upload").value || 300);
+  const a = Number(document.getElementById("wt-attempts").value || 1);
+  const click = Math.round(6 * f), ld = Math.max(p, Math.round(30 * f));
+  document.getElementById("wt-explain").textContent = `With these: a button gets ${click} s to appear (normally 6), a page gets ${ld} s to load`
+    + (r ? ` (if it runs out: ${r === 1 ? "one more try" : r + " more tries"}, each twice as long)` : "")
+    + `. WhatsApp waits up to ${Math.floor(up / 60)} min ${String(up % 60).padStart(2, "0")} s for uploads, and a chat that fails is tried `
+    + (a > 1 ? `${a - 1} more time(s) after the other chats, on a reloaded WhatsApp Web.` : "only once.");
+}
+async function loadWaitTimes() {
+  let s; try { s = (await window.pywebview.api.get_automation_overview()).settings; } catch (e) { return; }
+  if (!s) return;
+  document.getElementById("wt-factor").value = String(Number(s.wait_factor || 1));
+  if (!document.getElementById("wt-factor").value) document.getElementById("wt-factor").value = "1";
+  document.getElementById("wt-page").value = s.page_timeout_seconds || 60;
+  document.getElementById("wt-retries").value = s.timeout_retries ?? "1";
+  document.getElementById("wt-upload").value = s.wa_upload_wait_s || 300;
+  document.getElementById("wt-attempts").value = s.wa_attempts || "3";
+  wtExplain();
+}
+["wt-factor", "wt-page", "wt-retries", "wt-upload", "wt-attempts"].forEach(id => {
+  const el = document.getElementById(id); if (el) el.addEventListener("input", wtExplain);
+});
+if (document.getElementById("wt-save")) document.getElementById("wt-save").addEventListener("click", async () => {
+  const r = await window.pywebview.api.save_automation_settings({
+    wait_factor: document.getElementById("wt-factor").value, page_timeout_seconds: document.getElementById("wt-page").value,
+    timeout_retries: document.getElementById("wt-retries").value, wa_upload_wait_s: document.getElementById("wt-upload").value,
+    wa_attempts: document.getElementById("wt-attempts").value });
+  document.getElementById("wt-result").innerHTML = r.ok ? `<p class="hint">Saved — used from the next browser step of every process.</p>`
+    : `<p class="error">${escapeHtml(r.message)}</p>`;
+});
+
 async function loadDataUsage() {
+  loadWaitTimes();
   let u; try { u = await window.pywebview.api.get_data_usage(); } catch (e) { return; }
   document.getElementById("nd-saver").checked = !!u.data_saver;
   const set = (id, v, foot) => { document.getElementById(id).textContent = v; document.getElementById(id + "-foot").textContent = foot; };
@@ -705,6 +771,11 @@ document.getElementById("nd-saver").addEventListener("change", async (e) => {
 // ---------------------------------------------------------------- clipboard
 async function copyText(text, btn) {
   let ok = false;
+  if (!String(text || "").trim()) {                       // nothing saved for this run — say so instead of "Copied"
+    if (btn) { const old = btn.dataset.label || btn.textContent; btn.dataset.label = old;
+      btn.textContent = "Nothing to copy"; setTimeout(() => { btn.textContent = old; }, 2000); }
+    return false;
+  }
   try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {}
   if (!ok) {
     try {

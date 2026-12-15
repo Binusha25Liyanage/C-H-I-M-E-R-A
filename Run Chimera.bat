@@ -1,8 +1,9 @@
 @echo off
 REM ============================================================
 REM  Run Chimera.bat
-REM  Double-click shortcut to launch Chimera without opening a
-REM  terminal and typing commands manually.
+REM  Launches Chimera WITH this command window, for troubleshooting:
+REM  everything Chimera prints shows here. For everyday use, open
+REM  "Run Chimera.vbs" (or the Desktop shortcut) - no window.
 REM ============================================================
 
 REM Move to the folder this .bat file lives in (the project root,
@@ -10,7 +11,8 @@ REM next to backend/ and frontend/), so it works no matter where a
 REM shortcut to it is placed.
 cd /d "%~dp0"
 
-echo Starting Chimera...
+echo Starting Chimera (troubleshooting mode - this window shows everything Chimera prints)...
+echo For everyday use, open "Run Chimera.vbs" or the Desktop shortcut - no window.
 echo.
 
 REM Prefer the "py" launcher — installed by python.org and NOT

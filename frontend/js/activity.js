@@ -1,11 +1,13 @@
-// activity.js — Activity Monitor: one timeline of everything Chimera did in a period (read only).
+// activity.js — Activity Monitor: one timeline of everything Chimera did in a period. Failed WhatsApp sends can be
+// resent (just the failed chats, the same files) and failed downloads / jobs run again; SFA writes open their screen.
 // Relies on openModal/closeModal/esc/API (automation.js), copyText/localToday/fileName (main.js).
 
-const AM = { from: null, to: null, period: "today", process: "all", q: "", data: null, ldFilter: "all", olFilter: "all", timer: null };
+const AM = { from: null, to: null, period: "today", process: "all", q: "", data: null, ldFilter: "all", olFilter: "all", timer: null,
+             follow: null };
 const AM_COLORS = { downloads: "#3b6fd4", reports: "#B5121B", whatsapp: "#1f9d55", loadings: "#d98b00",
-                    distributors: "#7b4fc9", itinerary: "#138a9e", outlets: "#c2185b", attendance: "#5d4037", schedules: "#6E6F71" };
+                    distributors: "#7b4fc9", itinerary: "#138a9e", outlets: "#c2185b", attendance: "#5d4037", schedules: "#6E6F71" , datasync: "#0f7c8c" };
 const AM_STATUS = { ok: ["chip-ok", "Success"], fail: ["chip-missing", "Failed"], warn: ["chip-warn", "Attention"],
-                    running: ["chip-warn", "Running"], info: ["chip-grey", "Info"] };
+                    running: ["chip-warn", "Running"], info: ["chip-grey", "Info"], fixed: ["chip-ok", "Resent ✓"] };
 const amChip = (s) => { const c = AM_STATUS[s] || AM_STATUS.info; return `<span class="chip ${c[0]}">${c[1]}</span>`; };
 const amIso = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 const amTime = (t, withDay) => {
@@ -41,7 +43,7 @@ async function loadActivity() {
   }
   if (!r.ok) { document.getElementById("am-ev-table").innerHTML = `<tr><td><div class="problem-box">${esc(r.message)}</div></td></tr>`; return; }
   AM.data = r;
-  renderAmProcs(); renderAmKpis(); renderAmChart(); renderAmLoadings(); renderAmOutlets(); renderAmEvents();
+  renderAmProcs(); renderAmKpis(); renderAmChart(); renderAmLoadings(); renderAmOutlets(); renderAmEvents(); renderAmRetryAll();
 }
 window.loadActivity = loadActivity;
 
@@ -59,10 +61,13 @@ function renderAmKpis() {
     : `${AM.from} → ${AM.to}`;
   const card = (label, val, foot, cls = "") => `<div class="stat-card ${cls}"><div class="stat-label">${label}</div>
     <div class="stat-value">${val}</div><div class="stat-foot">${foot}</div></div>`;
+  const judged = k.ok + k.failed + k.warn + (k.fixed || 0);       // info rows (nothing to send, waiting…) aren't a result
   document.getElementById("am-kpis").innerHTML =
-    card("ACTIVITIES", k.events, esc(days))
-    + card("SUCCESSFUL", k.ok, k.events ? `${Math.round(100 * k.ok / k.events)}% of all` : "&nbsp;", "am-ok")
-    + card("FAILED / ATTENTION", `${k.failed} <small>/ ${k.warn}</small>`, k.failed ? "open the row for the log" : "nothing failed", k.failed ? "am-bad" : "")
+    card("ACTIVITIES", k.events, esc(days) + (k.info ? ` &middot; ${k.info} info` : ""))
+    + card("SUCCESSFUL", k.ok, judged ? `${Math.round(100 * k.ok / judged)}% of ${judged} with a result` : "&nbsp;", "am-ok")
+    + card("FAILED / ATTENTION", `${k.failed} <small>/ ${k.warn}</small>`,
+           (k.failed ? "Details or Resend on the row" : "nothing failed") + (k.fixed ? ` &middot; ${k.fixed} put right by a resend` : ""),
+           k.failed ? "am-bad" : "")
     + (AM.process === "outlets" ? card("OUTLETS SAVED IN SFA", k.outlets_saved || 0,
           `${k.outlets_mandatory || 0} made Mandatory${k.outlets_failed ? ` &middot; ${k.outlets_failed} failed` : ""} &middot; ${k.sheets_received || 0} sheet(s) received`)
        : ld ? card("LOADINGS CONFIRMED", k.loadings_confirmed, `Rs ${amMoney(k.loadings_amount)} &middot; ${k.loadings_added} added`)
@@ -155,7 +160,8 @@ function renderAmEvents() {
           <td><span class="am-proc"><i style="background:${AM_COLORS[e.process]}"></i>${esc(AM.data.processes[e.process] || e.process)}</span></td>
           <td><b>${esc(e.title)}</b>${e.detail ? `<div class="am-note">${esc(e.detail)}</div>` : ""}</td>
           <td>${esc(e.trigger || "—")}</td><td>${amChip(e.status)}</td>
-          <td><button class="link-btn" data-am-detail="${e.ref.source}" data-am-id="${e.ref.id}" data-am-i="${i}">Details</button></td></tr>`;
+          <td class="am-acts"><button class="link-btn" data-am-detail="${e.ref.source}" data-am-id="${e.ref.id}" data-am-i="${i}">Details</button>${e.rerun
+            ? `<button class="btn-outline btn-small am-rerun" data-am-rerun="${i}">${e.rerun.open ? "" : "&#8635; "}${esc(e.rerun.label)}</button>` : ""}</td></tr>`;
       }).join("")
       : `<tr><td colspan="6" class="hint am-empty">Nothing ${AM.q ? "matches your search" : "happened"} in this period.</td></tr>`)
     + `</tbody>`;
@@ -165,12 +171,60 @@ async function openAmDetail(source, id, i) {
   const e = i != null ? AM.data.events[Number(i)] : null;
   openModal({ title: e ? e.title : "Run details", size: "lg",
     body: `${e ? `<p class="hint">${esc((e.time || "").replace("T", " "))} &middot; ${esc(AM.data.processes[e.process])} &middot; ${amChip(e.status)}</p>` : ""}
-           <pre class="log-box" id="am-detail-text">Loading…</pre>`,
-    footer: `<button class="btn-outline" id="am-detail-copy">Copy</button><button class="btn-primary" onclick="closeModal()">Close</button>` });
+           <div class="am-files" id="am-detail-files"></div>
+           <pre class="log-box am-detail-log" id="am-detail-text">Loading…</pre>`,
+    footer: `<button class="btn-outline left" id="am-detail-copy">Copy</button>${e && e.rerun
+      ? `<button class="btn-outline" id="am-detail-rerun">${e.rerun.open ? "" : "&#8635; "}${esc(e.rerun.label)}</button>` : ""}
+      <button class="btn-primary" onclick="closeModal()">Close</button>` });
   const r = await API().get_activity_detail(source, Number(id));
   const text = r.ok ? r.text : r.message;
-  document.getElementById("am-detail-text").textContent = text;
+  const pre = document.getElementById("am-detail-text");
+  pre.innerHTML = esc(text).split("\n").map(l => /^──/.test(l) ? `<b>${l}</b>`
+    : /✗/.test(l) ? `<span class="am-log-bad">${l}</span>` : /^\s+\S+\s+\+[\d. ]+s !/.test(l) ? `<span class="am-log-warn">${l}</span>` : l).join("\n");
+  const files = (r.ok && r.files) || [];
+  document.getElementById("am-detail-files").innerHTML = files.map((f, k) =>
+    `<button class="btn-outline btn-small" data-am-file="${k}" title="${esc(f.path)}">${f.kind === "screenshot" ? "&#128247; Open screenshot" : "&#128196; Open page details"}
+      <span class="hint">${esc(f.name)}</span></button>`).join("");
+  document.getElementById("am-detail-files").onclick = (ev) => {
+    const b = ev.target.closest("[data-am-file]"); if (b) API().open_path(files[Number(b.dataset.amFile)].path);
+  };
   document.getElementById("am-detail-copy").onclick = (ev) => copyText(text, ev.target);
+  const rb = document.getElementById("am-detail-rerun");
+  if (rb) rb.onclick = () => amRerun(e.rerun, rb);
+}
+
+function amFollow() {        // after a resend / run again: refresh the timeline every 10 s for 5 minutes
+  clearInterval(AM.follow);
+  let n = 0;
+  AM.follow = setInterval(() => {
+    if (++n > 30 || document.getElementById("view-activity").style.display === "none") { clearInterval(AM.follow); return; }
+    loadActivity();
+  }, 10000);
+}
+
+async function amRerun(rr, btn) {
+  if (rr.open) { closeModal(); switchView(rr.open); return; }
+  if (btn) { btn.disabled = true; btn.dataset.t = btn.innerHTML; btn.innerHTML = "Starting…"; }
+  let r;
+  try { r = await API().rerun_activity(rr.source, Number(rr.id)); }
+  catch (err) { r = { ok: false, message: String(err).includes("not a function")
+    ? "This needs the latest backend files (backend\\api.py, backend\\activity.py, backend\\whatsapp_sender.py)." : String(err) }; }
+  finally { if (btn) { btn.disabled = false; btn.innerHTML = btn.dataset.t; } }
+  const wa = rr.source === "whatsapp" || rr.source === "report";
+  openModal({ title: r.ok ? (wa ? "Resending" : "Started again") : "Couldn't start it", body: `<p>${esc(r.message || (r.ok ? "Started." : ""))}</p>`
+      + (r.ok ? `<p class="hint">This list refreshes by itself for the next few minutes; a resend that goes through shows the failed row as <b>Resent ✓</b>.</p>` : ""),
+    footer: (r.ok ? `<button class="btn-outline" id="am-watch">${wa ? "Watch in WhatsApp" : "Watch it"}</button>` : "")
+      + `<button class="btn-primary" onclick="closeModal()">OK</button>` });
+  const w = document.getElementById("am-watch");
+  if (w) w.onclick = () => { closeModal(); if (wa) openAction("whatsapp"); else if (r.open) openAction(r.open); else switchView("running"); };
+  if (r.ok) amFollow();
+}
+
+function renderAmRetryAll() {
+  const b = document.getElementById("am-retry-all"); if (!b) return;
+  const n = AM.data.kpis.wa_failed || 0;
+  b.style.display = n ? "" : "none";
+  b.innerHTML = `&#8635; Resend ${n} failed WhatsApp send${n === 1 ? "" : "s"}`;
 }
 
 async function amExport(btn) {
@@ -218,6 +272,16 @@ async function amExport(btn) {
     clearTimeout(AM.timer); AM.timer = setTimeout(() => { AM.q = e.target.value; loadActivity(); }, 300);
   });
   document.getElementById("am-refresh").onclick = loadActivity;
+  document.getElementById("am-retry-all").onclick = async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    let r;
+    try { r = await API().resend_failed_whatsapp(AM.from, AM.to); } catch (err) { r = { ok: false, message: String(err) }; }
+    b.disabled = false;
+    openModal({ title: r.ok ? "Resending" : "Nothing resent", body: `<p>${esc(r.message)}</p>`,
+      footer: (r.ok ? `<button class="btn-outline" id="am-watch">Watch in WhatsApp</button>` : "") + `<button class="btn-primary" onclick="closeModal()">OK</button>` });
+    const w = document.getElementById("am-watch"); if (w) w.onclick = () => { closeModal(); openAction("whatsapp"); };
+    if (r.ok) amFollow();
+  };
   document.getElementById("am-export").onclick = (e) => amExport(e.currentTarget);
   document.getElementById("am-chart").addEventListener("click", (e) => {
     const c = e.target.closest(".am-col"); if (!c) return;            // click a day's bar to see that day
@@ -228,6 +292,8 @@ async function amExport(btn) {
     loadActivity();
   });
   v.addEventListener("click", (e) => {
+    const rb = e.target.closest("[data-am-rerun]");
+    if (rb) { amRerun(AM.data.events[Number(rb.dataset.amRerun)].rerun, rb); return; }
     const b = e.target.closest("[data-am-detail]"); if (b) openAmDetail(b.dataset.amDetail, b.dataset.amId, b.dataset.amI);
   });
 })();

@@ -1,0 +1,108 @@
+// entry_review.js — "Review SFA entries before building" (Settings › Report Rules).
+// A tick box in front of every downloaded entry; untick system faults (test bills, zero amounts, a wrong huge
+// amount…) and they're left out of that day's reports. Nothing is deleted; what you leave out is remembered for
+// the rest of the day. Used by Daily Reports › Generate and by automatic runs (the Live run window).
+const ER = { data: null, tab: null, req: null, onDone: null };
+
+async function openEntryReview(day, kinds, { requestId = null, onDone = null } = {}) {
+  ER.req = requestId; ER.onDone = onDone;
+  openModal({ title: `Review entries — ${day}`, size: "xl", body: `<div id="er-body"><span class="spinner"></span> Loading the entries…</div>`,
+    footer: `<div class="grow er-sum" id="er-sum"></div>
+      <button class="btn-outline" id="er-cancel">${requestId ? "Later" : "Cancel"}</button>
+      <button class="btn-outline" id="er-all">Use all entries</button>
+      <button class="btn-primary" id="er-go">Build reports</button>` });
+  document.getElementById("er-cancel").onclick = () => closeModal();
+  document.getElementById("er-all").onclick = () => { erAll(true); erSubmit(); };
+  document.getElementById("er-go").onclick = () => erSubmit();
+  try { ER.data = await API().get_entry_review(day, kinds); }
+  catch (e) { document.getElementById("er-body").innerHTML = `<p class="error">${esc(String(e))}</p>`; return; }
+  ER.tab = (ER.data.tabs.find(t => t.rows.some(r => r.why)) || ER.data.tabs[0] || {}).dataset;
+  erDraw();
+}
+window.openEntryReview = openEntryReview;
+
+function erRows() { return ER.data.tabs.flatMap(t => t.rows); }
+function erAll(v) { erRows().forEach(r => { r.on = v; }); }
+function erCascade(row) {            // an invoice / order and its SKU lines go together
+  if (row.kind !== "bill") return;
+  if (row.note && !row.pair) return;  // a whole return whose return note couldn't be matched: SKU lines stay
+  // a whole return: its sale lines AND its return note's lines go with it, so the value can't go negative
+  erRows().forEach(r => { if (r.kind === "sku" && (r.no === row.no || (row.pair && r.no === row.pair))) r.on = row.on; });
+}
+
+function erDraw() {
+  const el = document.getElementById("er-body"); if (!el || !ER.data) return;
+  const tabs = ER.data.tabs;
+  if (!tabs.length || !erRows().length) { el.innerHTML = `<p class="hint">No downloaded entries for ${esc(ER.data.day)} yet.</p>`; erImpact(); return; }
+  const t = tabs.find(x => x.dataset === ER.tab) || tabs[0];
+  const q = (ER.q || "").toLowerCase(), terr = ER.terr || "";
+  const terrs = [...new Set(erRows().map(r => r.territory).filter(Boolean))].sort();
+  const rows = t.rows.map((r, i) => ({ r, i })).filter(({ r }) => (!q || [r.no, r.territory, r.rep, r.outlet, r.product].join(" ").toLowerCase().includes(q))
+    && (!terr || r.territory === terr) && (!ER.onlySus || r.why) && (!ER.onlyOut || !r.on));
+  const sku = t.dataset.startsWith("sku"), unp = t.dataset === "unproductive";
+  const money = (n) => "Rs " + Math.round(n).toLocaleString();
+  el.innerHTML = `
+    <div class="er-steps"><b>✓ Downloaded</b> › <b>✓ Checked</b> › <span class="now">● Review entries</span> › Build ${ER.data.kinds.map(k => ({ early: "Early Bills", sku: "SKU", pivot: "Pivot", hourly: "Hourly" })[k] || k).join(" · ")}</div>
+    <div class="er-tabs">${tabs.map(x => { const s = x.rows.filter(r => r.why).length, o = x.rows.filter(r => !r.on).length;
+      return `<div class="er-tab ${x.dataset === t.dataset ? "on" : ""}" data-tab="${x.dataset}">${esc(x.label)} <span class="n">${x.rows.length}</span>${s ? `<span class="flag">⚠ ${s}</span>` : ""}${o ? ` <span class="n">· ${o} out</span>` : ""}</div>`; }).join("")}</div>
+    <div class="er-tools"><input id="er-q" placeholder="Search bill no, outlet, rep…" value="${esc(ER.q || "")}">
+      <select id="er-terr"><option value="">All territories</option>${terrs.map(x => `<option ${x === terr ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
+      <span class="chip2 ${ER.onlySus ? "on" : ""}" id="er-sus">⚠ Only unusual</span><span class="chip2 ${ER.onlyOut ? "on" : ""}" id="er-out">Only left out</span>
+      <span style="flex:1"></span><span class="chip2" id="er-tickall">Tick all</span><span class="chip2" id="er-untick">Untick unusual</span></div>
+    <div class="er-table"><table><thead><tr><th style="width:34px"><input type="checkbox" id="er-head" ${rows.every(({ r }) => r.on) ? "checked" : ""}></th>
+      <th>${unp ? "VISIT NO" : "BILL NO"}</th><th>TERRITORY</th><th>REP</th><th>OUTLET</th>${sku ? "<th>PRODUCT</th><th class='num'>UNITS</th>" : unp ? "<th>TIME</th><th>REASON</th>" : "<th>TIME</th>"}
+      ${unp ? "" : "<th class='num'>AMOUNT</th>"}<th>CHIMERA NOTICED</th></tr></thead><tbody>${rows.length ? rows.map(({ r, i }) => `
+      <tr class="${r.on ? "" : "out"} ${r.why ? "sus" : ""}"><td><input type="checkbox" data-i="${i}" ${r.on ? "checked" : ""}></td><td>${esc(r.no)}</td><td>${esc(r.territory)}</td><td>${esc(r.rep)}</td><td>${esc(r.outlet)}</td>
+      ${sku ? `<td>${esc(r.product)}</td><td class="num">${r.units}</td>` : unp ? `<td>${esc(r.time)}</td><td>${esc(r.reason)}</td>` : `<td>${esc(r.time)}</td>`}
+      ${unp ? "" : `<td class="num">${money(r.amount)}</td>`}<td class="why">${r.why ? "⚠ " + esc(r.why) : ""}${r.earlier && !r.on ? `<span class="er-earlier">Left out earlier today</span>` : ""}${r.note ? `<div class="er-note">ℹ ${esc(r.note)}</div>` : ""}</td></tr>`).join("")
+      : `<tr><td colspan="9" class="hint" style="padding:14px;">Nothing matches.</td></tr>`}</tbody></table></div>
+    <p class="hint" style="margin:8px 0 0;">Leaving out an invoice or order also leaves out its SKU lines (same bill no), so all reports agree.
+      Nothing is deleted — SFA and Chimera's data stay as they are; it's only kept out of this day's reports, and it stays out for the rest of the day (tick it back any time).</p>
+    <div class="er-impact" id="er-impact"></div>`;
+  el.querySelectorAll(".er-tab").forEach(x => x.onclick = () => { ER.tab = x.dataset.tab; erDraw(); });
+  el.querySelector("#er-q").oninput = (e) => { ER.q = e.target.value; const p = e.target.selectionStart; erDraw(); const n = document.getElementById("er-q"); n.focus(); n.setSelectionRange(p, p); };
+  el.querySelector("#er-terr").onchange = (e) => { ER.terr = e.target.value; erDraw(); };
+  el.querySelector("#er-sus").onclick = () => { ER.onlySus = !ER.onlySus; erDraw(); };
+  el.querySelector("#er-out").onclick = () => { ER.onlyOut = !ER.onlyOut; erDraw(); };
+  el.querySelector("#er-tickall").onclick = () => { erAll(true); erDraw(); };
+  el.querySelector("#er-untick").onclick = () => { erRows().forEach(r => { if (r.why && r.kind !== "sku") { r.on = false; erCascade(r); } else if (r.why) r.on = false; }); erDraw(); };
+  el.querySelector("#er-head").onchange = (e) => { rows.forEach(({ r }) => { r.on = e.target.checked; erCascade(r); }); erDraw(); };
+  el.querySelectorAll("tbody input[data-i]").forEach(c => c.onchange = () => { const r = t.rows[Number(c.dataset.i)]; r.on = c.checked; erCascade(r); erDraw(); });
+  erImpact();
+}
+
+function erImpact() {
+  const all = erRows(), money = (n) => "Rs " + Math.round(n).toLocaleString();
+  const bills = all.filter(r => r.kind === "bill"), skus = all.filter(r => r.kind === "sku"), unps = all.filter(r => r.kind === "unp");
+  const sum = (a) => a.reduce((s, r) => s + (r.amount || 0), 0);
+  const bOn = bills.filter(r => r.on), sOn = skus.filter(r => r.on), uOn = unps.filter(r => r.on);
+  const out = all.filter(r => !r.on).length;
+  const box = document.getElementById("er-impact");
+  if (box) box.innerHTML = [
+    bills.length ? `<div class="er-imp"><b>BILLS (Early Bills · Pivot · Hourly)</b>${bOn.length} of ${bills.length} · ${money(sum(bOn))}${bOn.length < bills.length ? ` <span class="d">(${money(sum(bOn) - sum(bills))})</span>` : ""}</div>` : "",
+    skus.length ? `<div class="er-imp"><b>SKU REPORT</b>${sOn.length} of ${skus.length} lines · ${money(sum(sOn))}${sOn.length < skus.length ? ` <span class="d">(${money(sum(sOn) - sum(skus))})</span>` : ""}</div>` : "",
+    unps.length ? `<div class="er-imp"><b>UNPRODUCTIVE VISITS (Hourly)</b>${uOn.length} of ${unps.length}</div>` : ""].join("");
+  const s = document.getElementById("er-sum"); if (s) s.innerHTML = out ? `<b>${out}</b> entr${out === 1 ? "y" : "ies"} left out of this day's reports.` : "All entries will be used.";
+  const go = document.getElementById("er-go"); if (go) go.textContent = out ? `Build reports without ${out}` : "Build reports";
+}
+
+async function erSubmit() {
+  const rows = erRows().map(r => ({ kind: r.kind, key: r.key, on: !!r.on, why: r.why || "" }));
+  const go = document.getElementById("er-go"); if (go) { go.disabled = true; go.textContent = "Saving…"; }
+  const r = await API().submit_entry_review(ER.data.day, rows, ER.req, ER.data.kinds);
+  closeModal();
+  if (ER.onDone) ER.onDone(r);
+}
+
+// Daily Reports › Generate: review first when the setting says so. -> true to go on, false if cancelled.
+async function reviewBeforeGenerate(day, kinds) {
+  if (typeof API().entry_review_needed !== "function") return true;
+  const n = await API().entry_review_needed(day, kinds);
+  if (!n.need) return true;
+  return new Promise((resolve) => {
+    openEntryReview(day, kinds, { onDone: () => resolve(true) });
+    const cancel = document.getElementById("er-cancel");
+    if (cancel) cancel.onclick = () => { closeModal(); resolve(false); };
+  });
+}
+window.reviewBeforeGenerate = reviewBeforeGenerate;
