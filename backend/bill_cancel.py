@@ -43,6 +43,7 @@ import sfa_config
 import sfa_store
 import whatsapp_sender as WS
 
+BC_VERSION = "2026-12-25c"          # the screen (bill_cancel.js) checks it matches
 LOCK_LANE = "sales"
 LIVE = SA.LiveState("billcancel")
 _ACTIVE = {"loop": None, "browser": None, "thread": None}

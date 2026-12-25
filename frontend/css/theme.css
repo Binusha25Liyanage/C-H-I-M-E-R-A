@@ -1441,3 +1441,9 @@ html.is-scrolling { scrollbar-color: rgba(60, 60, 67, .45) transparent; }
 .bc-add-box .form-row > * { flex: 1 1 160px; width: auto; }
 .bc-add-box .form-row > button { flex: 0 0 auto; }
 .bc-grid .form-row input[type=number] { flex: 0 0 76px !important; max-width: 76px; min-width: 0 !important; }
+.bc-grid select { border: 1px solid #cfcfd3; border-radius: 6px; padding: 8px 10px; font: 14px "Segoe UI", system-ui, sans-serif; min-height: 38px; width: 100%; background: #fff; }
+.bc-grid .rm-addchat { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
+.bc-grid .rm-addchat .wa-pick { flex: 1 1 220px; position: relative; }
+.bc-grid input.bc-phone { flex: 0 1 170px; width: 170px !important; }
+.bc-savebar { display: flex; align-items: center; gap: 14px; }
+.bc-grid label > span[id$="-box"] { display: block; }

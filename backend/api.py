@@ -1074,13 +1074,22 @@ class Api:
             return ""
 
     def get_bill_cancel(self):
+        try:
+            return self._get_bill_cancel()
+        except Exception as e:                      # shown on the screen instead of a blank Setup
+            import traceback
+            where = traceback.extract_tb(e.__traceback__)[-1]
+            return {"ok": False, "message": f"{type(e).__name__}: {e} (in {os.path.basename(where.filename)}, line {where.lineno})"}
+
+    def _get_bill_cancel(self):
         import bill_cancel as BC
         import bill_cancel_store as BS
         import itinerary_planner as IP
         from datetime import date as _date
         st = BC.settings()
         today = _date.today().isoformat()
-        return {"ok": True, "today": today, "settings": BS.settings(), "auto": st["auto"],
+        return {"ok": True, "version": BC.BC_VERSION, "folder": os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "today": today, "settings": BS.settings(), "auto": st["auto"],
                 "reader": {"name": IP.READERS[st["reader"]], "key": IP.key_info(st["reader"])},
                 "requests": [self._bc_row(r) for r in BS.screen_list(today)],
                 "tagged": [self._bc_row(r) for r in BS.tagged()], "counts": BS.counts(today), "runs": BS.list_runs(15),

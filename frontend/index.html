@@ -912,24 +912,33 @@
                 <h3>1 &middot; WhatsApp groups to watch</h3>
                 <p class="hint">The automatic runs open these groups and look for invoice photos (only today's messages). Add as many groups as you need.</p>
                 <div class="bc-chips" id="bc-chats"></div>
-                <div class="form-row bc-add"><input id="bc-chat-in" list="bc-chat-list" placeholder="Type or pick a group name exactly as in WhatsApp"><datalist id="bc-chat-list"></datalist>
-                  <button class="btn-outline bc-red" id="bc-chat-add">Add group</button></div>
-                <p class="hint" id="bc-chat-hint"></p>
+                <div class="rm-addchat"><div class="wa-pick"><input id="bc-chat-in" autocomplete="off" placeholder="Search or pick a WhatsApp group…">
+                    <button type="button" class="wa-pick-arrow" tabindex="-1" title="Show chats">&#9662;</button>
+                    <div class="wa-list" id="bc-chat-list" style="display:none;"></div></div>
+                  <button class="btn-outline bc-red" id="bc-chat-add" type="button">+ Add group</button></div>
+                <div class="att-sync"><button class="btn-outline btn-small bc-load-chats" type="button">&#8635; Load my chats</button>
+                  <span class="hint bc-load-msg" id="bc-chat-hint"></span></div>
               </div>
               <div class="card">
                 <h3>2 &middot; People who also cancel invoices</h3>
                 <p class="hint">If one of them has reacted to a photo, Chimera treats that invoice as already cancelled and leaves it.
                   Reactions from anyone else don't count. Your own reactions always count.</p>
                 <div class="bc-chips" id="bc-trusted"></div>
-                <div class="form-row bc-add"><input id="bc-tr-name" placeholder="Name as saved in WhatsApp"><input id="bc-tr-phone" placeholder="Phone (optional)">
-                  <button class="btn-outline bc-red" id="bc-tr-add">Add</button></div>
+                <div class="rm-addchat"><div class="wa-pick"><input id="bc-tr-name" autocomplete="off" placeholder="Search or pick a person…">
+                    <button type="button" class="wa-pick-arrow" tabindex="-1" title="Show chats">&#9662;</button>
+                    <div class="wa-list" id="bc-tr-list" style="display:none;"></div></div>
+                  <input id="bc-tr-phone" class="bc-phone" placeholder="Phone (optional)">
+                  <button class="btn-outline bc-red" id="bc-tr-add" type="button">+ Add</button></div>
+                <p class="hint">Pick them from your WhatsApp chats (saved contacts), or type the name exactly as it shows in the group. The phone helps when
+                  WhatsApp shows a number instead of a name.</p>
               </div>
               <div class="card">
                 <h3>3 &middot; Values to use in SFA</h3>
                 <p class="hint">Used on every <b>Add Invoice Delivery Return</b>. Read the lists from SFA once, then pick.</p>
-                <div class="form-row"><label>Return Type<input id="bc-rtype" list="bc-rtype-list"><datalist id="bc-rtype-list"></datalist></label></div>
-                <div class="form-row"><label>Reasons<input id="bc-reason" list="bc-reason-list"><datalist id="bc-reason-list"></datalist></label></div>
-                <div class="form-row" style="align-items:center;"><button class="btn-outline" id="bc-read-opts">Read the options from SFA</button><span class="hint" id="bc-opts-hint"></span></div>
+                <div class="form-row"><label>Return Type<span id="bc-rtype-box"></span></label></div>
+                <div class="form-row"><label>Reasons<span id="bc-reason-box"></span></label></div>
+                <div class="form-row" style="align-items:center;"><button class="btn-outline" id="bc-read-opts" type="button">&#8635; Read the options from SFA</button></div>
+                <div class="hint" id="bc-opts-hint"></div>
               </div>
               <div class="card">
                 <h3>4 &middot; Reaction when it's cancelled</h3>
@@ -965,10 +974,19 @@
                   <span class="hint">(0 = only the day the photo was posted)</span></div>
                 <div class="banner-info" style="margin-top:10px;"><b>Times</b> are set in <button class="link-btn" data-bc-goto="schedules">Schedules &rsaquo; Jobs</button>:
                   <b>Bill Cancellation &ndash; automatic (today only)</b> and <b>Bill Cancellation &ndash; evening check (with you)</b>, which reminds you to run Find requests yourself.</div>
-                <details style="margin-top:10px;"><summary class="hint">SFA page addresses</summary>
-                  <div class="form-row" style="margin-top:8px;"><label>View Invoices<input id="bc-invoice_url"></label>
-                    <label>Invoice Return Notes<input id="bc-return_index_url"></label></div></details>
-                <div class="form-row" style="margin-top:12px;"><button class="btn-primary" id="bc-save">Save setup</button></div>
+              </div>
+              <div class="card bc-wide">
+                <h3>8 &middot; SFA page addresses</h3>
+                <p class="hint">Chimera opens these pages in SFA. Change them only if SFA's addresses change (copy them from the browser's address bar).
+                  The Add Invoice Delivery Return page opens from the &#8634; button on View Invoices, so it needs no address.</p>
+                <div class="bc-two">
+                  <div class="form-row"><label>View Invoices (SALES &rsaquo; View Invoices)<input id="bc-invoice_url" placeholder="https://lakmee.salespro.lk/it/invoice"></label></div>
+                  <div class="form-row"><label>View Invoice Return Note (where SFA goes after saving)<input id="bc-return_index_url" placeholder="https://lakmee.salespro.lk/it/Invoice_Delivery_Return/index"></label></div>
+                </div>
+                <button class="link-btn" id="bc-url-reset" type="button">Use the standard addresses</button>
+              </div>
+              <div class="bc-wide bc-savebar">
+                <button class="btn-primary" id="bc-save" type="button">Save setup</button>
                 <div id="bc-smsg"></div>
               </div>
             </div>

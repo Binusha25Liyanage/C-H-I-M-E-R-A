@@ -17,10 +17,62 @@ const bcChip = (map, st) => { const c = map[st] || ["chip-grey", st || "—"]; r
 const bcWhen = (s) => esc(String(s || "").replace("T", " ").slice(0, 16));
 const bcShow = () => document.getElementById("bc-show").checked;
 
+const BC_DEFAULT_URLS = { invoice_url: "https://lakmee.salespro.lk/it/invoice",
+                          return_index_url: "https://lakmee.salespro.lk/it/Invoice_Delivery_Return/index" };
+
+const BC_VERSION = "2026-12-25c";            // must match bill_cancel.BC_VERSION (screen and Python from the same update)
+const BC_NEEDS = ["get_bill_cancel", "save_bill_cancel_settings", "start_bill_cancel", "stop_bill_cancel", "get_bill_cancel_day",
+  "get_bill_cancel_request", "decide_bill_cancel", "add_bill_cancel_invoice", "untag_bill_cancel", "get_bill_cancel_run_log",
+  "get_bill_cancel_message_image", "whatsapp_load_chats", "get_whatsapp_chat_list", "get_whatsapp_live"];
+
+function bcMissing() {
+  const api = window.pywebview && window.pywebview.api;
+  if (!api) return BC_NEEDS.slice();
+  return BC_NEEDS.filter(n => typeof api[n] !== "function");
+}
+
+// Any Bill Cancellation button that fails says why, instead of doing nothing
+function bcFailed(err) {
+  const msg = String(err && (err.message || err) || "unknown error");
+  BC.lastErr = msg;
+  openModal({ title: "That didn't work", body: `<p>${esc(msg)}</p>${BC.loadErr ? `<p class="hint">${esc(BC.loadErr)}</p>` : ""}
+      <p class="hint">If this keeps happening, close Chimera completely, start it again and send this message to support.</p>`,
+    footer: `<button class="btn-primary" onclick="closeModal()">OK</button>` });
+}
+window.addEventListener("unhandledrejection", (e) => {
+  const st = String(e.reason && e.reason.stack || "");
+  if (BC.visible && (st.includes("bill_cancel") || !st)) { e.preventDefault(); bcFailed(e.reason); }
+});
+window.addEventListener("error", (e) => {
+  if (BC.visible && String(e.filename || "").includes("bill_cancel")) bcFailed(e.error || e.message);
+});
+function bcReady() {
+  if (BC.data) return true;
+  bcFailed(BC.loadErr || "Bill Cancellation hasn't loaded its data yet.");
+  return false;
+}
+
+function bcErrBox(msg) {
+  return `<div class="problem-box"><b>Bill Cancellation couldn't load its data</b>, so its buttons can't work yet: ${esc(msg)}<br>
+    Check that every file from the update is in place — <code>backend\\bill_cancel.py</code>, <code>bill_cancel_store.py</code>,
+    <code>bill_cancel_wa.py</code>, <code>bill_cancel_sfa.py</code> and <code>backend\\api.py</code> — then close Chimera completely and start it again.</div>`;
+}
+function bcLoadError(msg) {
+  BC.loadErr = msg;
+  document.getElementById("bc-banner").innerHTML = bcErrBox(msg);
+}
+
 async function loadBillCancel() {
   let r;
-  try { r = await API().get_bill_cancel(); } catch (e) { return; }
-  if (!r || !r.ok) return;
+  try {
+    const miss = bcMissing();
+    if (miss.length) { bcLoadError(`the Python side Chimera is running doesn't have ${miss.join(", ")} — an older backend\\api.py is running (or Chimera wasn't restarted after the update).`); return; }
+    r = await API().get_bill_cancel();
+  } catch (e) { bcLoadError(String(e && e.message || e)); return; }
+  if (!r || !r.ok) { bcLoadError(r && r.message || "no answer"); return; }
+  if (r.version !== BC_VERSION) { bcLoadError(`the screen files are from update ${BC_VERSION} but the Python files are from ${r.version || "an older update"}` +
+      (r.folder ? ` (Chimera is running from ${r.folder})` : "") + ". Paste all the files of the latest update."); BC.data = r; }
+  else BC.loadErr = "";
   BC.data = r;
   renderBcBanner(); renderBcStats(); renderBcRequests(); renderBcTags(); renderBcRuns(); renderBcLive();
   if (!BC.setupDrawn) { BC.setup = JSON.parse(JSON.stringify(r.settings)); renderBcSetup(); BC.setupDrawn = true; }
@@ -43,6 +95,7 @@ function bcBadge(n) {
 
 function renderBcBanner() {
   const d = BC.data, s = d.settings, c = d.counts, out = [];
+  if (BC.loadErr) out.push(bcErrBox(BC.loadErr));
   if (!s.chats.length) out.push(`<div class="problem-box">No WhatsApp groups are set yet — add them in <button class="link-btn" data-bc-tab="setup">Setup</button>.</div>`);
   if (!d.wa.profile_exists) out.push(`<div class="problem-box">WhatsApp isn't linked yet — link it in <button class="link-btn" data-bc-goto="whatsapp">WhatsApp Delivery</button>.</div>`);
   if (!d.reader.key.set) out.push(`<div class="problem-box">Add your <b>${esc(d.reader.name)} API key</b> (Itinerary Update › Settings) — it reads the invoice photos.
@@ -146,6 +199,7 @@ function renderBcLive() {
 }
 
 async function bcStart(opts) {
+  if (!bcReady()) return { ok: false };
   const r = await API().start_bill_cancel(opts.mode || "auto", opts.ids || null, opts.day || null, opts.chats || null, bcShow());
   if (!r.ok) openModal({ title: "Couldn't start", body: `<p>${esc(r.message)}</p>`, footer: `<button class="btn-primary" onclick="closeModal()">OK</button>` });
   setTimeout(loadBillCancel, 400);
@@ -157,17 +211,22 @@ function renderBcSetup() {
   const s = BC.setup, d = BC.data;
   const chip = (txt, key, i) => `<span class="bc-chip">${esc(txt)} <button class="bc-x" data-bc-del="${key}" data-i="${i}" aria-label="Remove ${esc(txt)}">×</button></span>`;
   document.getElementById("bc-chats").innerHTML = s.chats.map((c, i) => chip(c, "chats", i)).join("") || '<span class="hint">No groups yet.</span>';
-  const known = (d.wa.chats || []);
-  document.getElementById("bc-chat-list").innerHTML = known.map(c => `<option value="${esc(c)}">`).join("");
-  document.getElementById("bc-chat-hint").textContent = known.length ? `${known.length} chats known from WhatsApp — start typing to pick one.`
-    : "Load your chats once in WhatsApp Delivery (Load chats) to pick from the list.";
+  const known = (typeof SH !== "undefined" && SH.waChats) || (d.wa.chats || []);
+  const hint = document.getElementById("bc-chat-hint");
+  if (!hint.dataset.busy) hint.textContent = known.length ? `${known.length} chats from your WhatsApp — click the box to pick.`
+    : "No chats loaded yet — press “Load my chats” once, then pick from the list.";
   document.getElementById("bc-trusted").innerHTML = s.trusted.map((t, i) => chip(t.name + (t.phone ? ` · ${t.phone}` : ""), "trusted", i)).join("") || '<span class="hint">Nobody yet.</span>';
   document.getElementById("bc-words").innerHTML = s.cancel_words.map((w, i) => chip(w, "cancel_words", i)).join("");
-  document.getElementById("bc-rtype").value = s.return_type;
-  document.getElementById("bc-reason").value = s.reason;
-  document.getElementById("bc-rtype-list").innerHTML = (s.options.return_types || []).map(o => `<option value="${esc(o)}">`).join("");
-  document.getElementById("bc-reason-list").innerHTML = (s.options.reasons || []).map(o => `<option value="${esc(o)}">`).join("");
-  document.getElementById("bc-opts-hint").textContent = s.options.read_at ? `Last read: ${bcWhen(s.options.read_at)} · ${(s.options.return_types || []).length} return types · ${(s.options.reasons || []).length} reasons` : "Not read yet — you can also type the values exactly as SFA shows them.";
+  const pickBox = (id, opts, val) => {
+    if (!opts || !opts.length) return `<input id="${id}" value="${esc(val)}" placeholder="exactly as SFA shows it">`;
+    const all = opts.includes(val) || !val ? opts : [val, ...opts];
+    return `<select id="${id}">${all.map(o => `<option ${o === val ? "selected" : ""} value="${esc(o)}">${esc(o)}${opts.includes(o) ? "" : " (not in SFA's list)"}</option>`).join("")}</select>`;
+  };
+  document.getElementById("bc-rtype-box").innerHTML = pickBox("bc-rtype", s.options.return_types, s.return_type);
+  document.getElementById("bc-reason-box").innerHTML = pickBox("bc-reason", s.options.reasons, s.reason);
+  const oh = document.getElementById("bc-opts-hint");
+  if (!BC.waitOpts) oh.innerHTML = s.options.read_at ? `Read from SFA ${bcWhen(s.options.read_at)} · ${(s.options.return_types || []).length} return types · ${(s.options.reasons || []).length} reasons.`
+    : "Not read from SFA yet — press the button (Chimera opens a recent invoice's Delivery Return page, reads both lists and saves nothing), or type the values exactly as SFA shows them.";
   document.getElementById("bc-emojis").innerHTML = d.emojis.map(([e, n]) => `<button class="bc-emo ${e === s.emoji ? "on" : ""}" data-bc-emoji="${esc(e)}" role="radio" aria-checked="${e === s.emoji}" aria-label="${esc(n)}">${e}</button>`).join("");
   document.getElementById("bc-reply").value = s.reply_text;
   document.getElementById("bc-reply-once").checked = !!s.reply_once;
@@ -177,11 +236,12 @@ function renderBcSetup() {
   document.getElementById("bc-amount").checked = !!s.check_amount;
   document.getElementById("bc-locked").checked = !!s.skip_locked;
   document.getElementById("bc-reader").textContent = `${d.reader.name} API (same key as Itinerary Update${d.reader.key.set ? "" : " — not added yet"})`;
-  document.getElementById("bc-invoice_url").value = s.invoice_url;
-  document.getElementById("bc-return_index_url").value = s.return_index_url;
+  document.getElementById("bc-invoice_url").value = s.invoice_url || BC_DEFAULT_URLS.invoice_url;
+  document.getElementById("bc-return_index_url").value = s.return_index_url || BC_DEFAULT_URLS.return_index_url;
 }
 
 async function bcSaveSetup() {
+  if (!bcReady()) return;
   const s = BC.setup;
   Object.assign(s, { return_type: document.getElementById("bc-rtype").value, reason: document.getElementById("bc-reason").value,
     reply_text: document.getElementById("bc-reply").value, reply_once: document.getElementById("bc-reply-once").checked,
@@ -339,6 +399,7 @@ async function bcUnreadDraw() {
 
 // ------------------------------------------------------------------------------------------------ Find requests pop-up
 function bcFind(day) {
+  if (!bcReady()) return;
   const s = BC.data.settings;
   BC.find = { day: day || BC.data.today, scope: "selected", chosen: new Set(s.chats.slice(0, 1)), q: "", data: null, sel: new Set(), view: null, live: false };
   bcFindDraw();
@@ -547,18 +608,62 @@ async function bcFindGo() {
   document.getElementById("bc-stop").onclick = async () => { await API().stop_bill_cancel(); loadBillCancel(); };
   document.querySelectorAll("#bc-tabs .tab").forEach(b => b.onclick = () => bcTab(b.dataset.tab));
   document.getElementById("bc-save").onclick = bcSaveSetup;
-  const add = (key, val) => { if (!val) return; BC.setup[key].push(val); renderBcSetup(); };
+  const add = (key, val) => { if (!val || !bcReady()) return; if (BC.setup[key].includes(val)) return; BC.setup[key].push(val); renderBcSetup(); };
   document.getElementById("bc-chat-add").onclick = () => { const i = document.getElementById("bc-chat-in"); add("chats", i.value.trim()); i.value = ""; };
-  document.getElementById("bc-chat-in").onkeydown = (e) => { if (e.key === "Enter") document.getElementById("bc-chat-add").click(); };
+  document.getElementById("bc-chat-in").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && document.getElementById("bc-chat-list").style.display === "none") document.getElementById("bc-chat-add").click(); });
   document.getElementById("bc-word-add").onclick = () => { const i = document.getElementById("bc-word-in"); add("cancel_words", i.value.trim().toLowerCase()); i.value = ""; };
-  document.getElementById("bc-tr-add").onclick = () => { const n = document.getElementById("bc-tr-name"), p = document.getElementById("bc-tr-phone");
+  document.getElementById("bc-tr-add").onclick = () => { if (!bcReady()) return; const n = document.getElementById("bc-tr-name"), p = document.getElementById("bc-tr-phone");
     if (n.value.trim() || p.value.trim()) BC.setup.trusted.push({ name: n.value.trim(), phone: p.value.trim() }); n.value = ""; p.value = ""; renderBcSetup(); };
-  document.getElementById("bc-read-opts").onclick = async () => {
-    BC.setup.return_type = document.getElementById("bc-rtype").value;
-    await API().save_bill_cancel_settings({ return_type: BC.setup.return_type });
-    const r = await bcStart({ mode: "options" });
-    if (r.ok) { document.getElementById("bc-opts-hint").innerHTML = '<span class="spinner"></span> Reading from SFA…'; BC.waitOpts = true; }
+  document.getElementById("bc-read-opts").onclick = async (e) => {
+    if (!bcReady()) return;
+    const btn = e.currentTarget, hint = document.getElementById("bc-opts-hint");
+    const vals = { return_type: document.getElementById("bc-rtype").value || "Whole Invoice Based",
+                   invoice_url: document.getElementById("bc-invoice_url").value || BC_DEFAULT_URLS.invoice_url };
+    let r;
+    try {
+      const sv = await API().save_bill_cancel_settings(vals);
+      if (!sv.ok) { hint.innerHTML = `<span class="error">${esc(sv.message)}</span>`; return; }
+      r = await API().start_bill_cancel("options", null, null, null, bcShow());
+    } catch (x) { hint.innerHTML = `<span class="error">${esc(String(x && x.message || x))}</span>`; return; }
+    if (!r.ok) { hint.innerHTML = `<span class="error">${esc(r.message)}</span>`; return; }
+    btn.disabled = true; BC.waitOpts = true;
+    hint.innerHTML = '<span class="spinner"></span> Logging in to SFA…';
+    const wait = setInterval(async () => {
+      let d; try { d = await API().get_bill_cancel(); } catch (x) { return; }
+      const lv = (d && d.live) || {};
+      if (lv.active) { const last = (lv.log || []).slice(-1)[0]; if (last) hint.innerHTML = `<span class="spinner"></span> ${esc(last.msg.slice(0, 110))}`; return; }
+      clearInterval(wait); btn.disabled = false; BC.waitOpts = false;
+      if (d && d.ok) { BC.setup.options = d.settings.options; if (lv.result && lv.result.ok) { BC.setup.return_type = d.settings.return_type; } renderBcSetup(); }
+      hint.innerHTML = lv.result && !lv.result.ok ? `<span class="error">Couldn't read them: ${esc(lv.result.message)}</span>`
+        : `${esc((lv.result || {}).message || "Done.")} Pick the values above, then Save setup.`;
+      loadBillCancel();
+    }, 1500);
   };
+  document.getElementById("bc-url-reset").onclick = () => {
+    document.getElementById("bc-invoice_url").value = BC_DEFAULT_URLS.invoice_url;
+    document.getElementById("bc-return_index_url").value = BC_DEFAULT_URLS.return_index_url;
+  };
+  // WhatsApp pickers (the same list as Rep Attendance / WhatsApp Delivery) and "Load my chats"
+  window.addEventListener("DOMContentLoaded", () => {
+    if (typeof waChatPicker !== "function") return;
+    waChatPicker(document.getElementById("bc-chat-in"), document.getElementById("bc-chat-list"));
+    waChatPicker(document.getElementById("bc-tr-name"), document.getElementById("bc-tr-list"));
+  });
+  document.querySelectorAll(".bc-load-chats").forEach(b => b.onclick = async () => {
+    const msg = document.getElementById("bc-chat-hint");
+    let r; try { r = await API().whatsapp_load_chats(); } catch (x) { r = { ok: false, message: String(x) }; }
+    if (!r.ok) { msg.innerHTML = `<span class="error">${esc(r.message)}</span>`; return; }
+    b.disabled = true; msg.dataset.busy = "1"; msg.innerHTML = '<span class="spinner"></span> Opening WhatsApp and reading your chats…';
+    const wait = setInterval(async () => {
+      let st; try { st = await API().get_whatsapp_live(); } catch (x) { return; }
+      if (st.active) { const last = (st.log || []).slice(-1)[0]; if (last) msg.innerHTML = `<span class="spinner"></span> ${esc(last.msg.slice(0, 80))}`; return; }
+      clearInterval(wait); b.disabled = false; msg.dataset.busy = "";
+      try { const c = await API().get_whatsapp_chat_list(); if (c && c.chats && c.chats.length) SH.waChats = c.chats; } catch (x) { /* keep */ }
+      const n = (typeof SH !== "undefined" && SH.waChats || []).length;
+      msg.innerHTML = st.result && !st.result.ok ? `<span class="error">${esc(st.result.message)}</span>` : `${n} chats loaded — click the box above to pick.`;
+    }, 1200);
+  });
   v.addEventListener("click", async (e) => {
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.bcDel) { BC.setup[b.dataset.bcDel].splice(Number(b.dataset.i), 1); renderBcSetup(); }
@@ -577,19 +682,12 @@ async function bcFindGo() {
   });
 })();
 
-// options read: refresh the Setup lists when it finishes
-setInterval(() => {
-  if (!BC.waitOpts || !BC.data) return;
-  const s = BC.data.live || {};
-  if (s.kind === "options" && !s.active && s.result) {
-    BC.waitOpts = false; BC.setupDrawn = false;
-    loadBillCancel().then(() => { if (!s.result.ok) document.getElementById("bc-opts-hint").innerHTML = `<span class="error">${esc(s.result.message)}</span>`; });
-  }
-}, 1500);
-
 window.onBillCancelView = (on) => {
   BC.visible = on;
-  if (on) { BC.setupDrawn = false; loadBillCancel(); } else if (!BC.find) clearTimeout(BC.timer);
+  if (on) {
+    BC.setupDrawn = false; loadBillCancel();
+    if (typeof SH !== "undefined" && !SH.waChats) API().get_whatsapp_chat_list().then(c => { if (c && c.chats && c.chats.length) SH.waChats = c.chats; }).catch(() => {});
+  } else if (!BC.find) clearTimeout(BC.timer);
 };
 window.openBillCancel = async (what) => {
   switchView("bill-cancel");
