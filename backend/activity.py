@@ -26,7 +26,7 @@ import db
 PROCESSES = {
     "downloads": "SFA downloads", "reports": "Reports built", "whatsapp": "WhatsApp", "loadings": "Distributor loadings",
     "distributors": "Distributor list", "itinerary": "Itineraries", "outlets": "Outlet updates", "attendance": "Rep attendance",
-    "schedules": "Schedules", "datasync": "Data Sync", "itupdate": "Itinerary update",
+    "schedules": "Schedules", "datasync": "Data Sync", "itupdate": "Itinerary update", "billcancel": "Bill cancellation",
 }
 STATE_LABEL = {
     "pending_approval": "Read — waiting for approval", "nothing_pending": "Nothing pending", "failed": "Read failed",
@@ -299,6 +299,20 @@ def events(d_from=None, d_to=None):
         if ev["status"] in ("fail", "warn"):
             ev["rerun"] = {"label": "Open Itinerary Update", "open": "itinerary-update"}
         out.append(ev)
+    try:
+        bc = _q("SELECT id, started_at, trigger, mode, dry_run, status, message FROM bc_runs WHERE started_at BETWEEN ? AND ? "
+                "ORDER BY started_at", (lo, hi))
+    except Exception:
+        bc = []                                         # older database: Bill Cancellation not set up yet
+    words = {"auto": "today's requests", "scan": "find requests", "process": "selected invoices",
+             "options": "reading SFA's options", "evening": "evening reminder"}
+    for rid, st, trig, mode, dry, status, msg in bc:
+        ev = {"time": st, "process": "billcancel", "status": _status(status), "trigger": trig,
+              "title": f"Bill cancellation — {words.get(mode, mode)}" + (" (dry run)" if dry and mode in ("auto", "process") else ""),
+              "detail": msg or "", "ref": {"source": "billcancel", "id": rid}}
+        if ev["status"] in ("fail", "warn") or "waiting for you" in (msg or ""):
+            ev["rerun"] = {"label": "Open Bill Cancellation", "open": "bill-cancel"}
+        out.append(ev)
     out.sort(key=lambda e: e["time"] or "", reverse=True)
     return out
 
@@ -403,6 +417,9 @@ def overview(d_from=None, d_to=None, process="all", q=""):
 def detail(source, rid):
     """Full text for one event (its log), for the details pop-up / Copy."""
     rid = int(rid)
+    if source == "billcancel":
+        r = _q("SELECT log, message FROM bc_runs WHERE id=?", (rid,))
+        return (r[0][0] or r[0][1] or "") if r else ""
     if source == "itupdate":
         r = _q("SELECT log, message FROM ip_runs WHERE id=?", (rid,))
         return (r[0][0] or r[0][1] or "") if r else ""

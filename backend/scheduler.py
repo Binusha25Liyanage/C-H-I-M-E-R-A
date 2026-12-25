@@ -183,6 +183,12 @@ def _run_other_job(job, slot, trigger):
     if job["job_type"] == "itinerary_update":
         import itinerary_update
         return itinerary_update.run(trigger=trigger)
+    if job["job_type"] == "bill_cancel":
+        import bill_cancel
+        return bill_cancel.run(mode="auto", trigger=trigger)
+    if job["job_type"] == "bill_cancel_check":
+        import bill_cancel
+        return bill_cancel.evening_check(trigger=trigger)
     if job["job_type"] == "loadings":
         import loading_automation
         return loading_automation.run_prepare(trigger=trigger)
@@ -209,7 +215,8 @@ def _notify_started(job, slot, today):
                              f"Scheduled time reached — {job.get('type_label') or 'job'} is starting now.",
                              action={"sfa_downloads": "automation", "loadings": "loadings", "distributors": "loadings", "auto_loadings": "loadings",
                                      "rep_attendance": "rep-attendance", "master_sync": "data-sync",
-                                     "itinerary_update": "itinerary-update"}
+                                     "itinerary_update": "itinerary-update", "bill_cancel": "bill-cancel",
+                                     "bill_cancel_check": "bill-cancel-find"}
                              .get(job["job_type"], "automation" if job["job_type"].startswith("report_") else "schedules"),
                              tag=f"sched-{job['id']}-{today}-{slot}")
     except Exception:

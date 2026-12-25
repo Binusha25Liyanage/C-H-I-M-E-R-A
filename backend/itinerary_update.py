@@ -65,6 +65,8 @@ def settings():
     s = AS.get_automation_settings()
     return {"dry_run": s.get("ip_dry_run", "1") == "1", "approve": s.get("ip_approve", "1") == "1",
             "model": s.get("ip_model") or IP.DEFAULT_MODEL,
+            "reader": s.get("ip_reader") if s.get("ip_reader") in IP.READERS else "claude",
+            "gemini_model": s.get("ip_gemini_model", ""),
             "template_url": s.get("ip_template_url") or BASE + "/it/month-template",
             "template_create_url": s.get("ip_template_create_url") or BASE + "/it/month-template/create",
             "create_url": s.get("ip_create_url") or BASE + "/it/month-itinerary/create",
@@ -199,11 +201,11 @@ async def _shot(page, name):
 
 
 async def _open(page, cfg, url, timeout_ms, field, step):
-    await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+    await SA.goto(page, url, timeout_ms)
     await SA._settle(page)
     if await SA._ensure_logged_in(page, cfg, timeout_ms):
         LIVE.log("The SFA session had expired — logged in again.")
-        await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+        await SA.goto(page, url, timeout_ms)
         await SA._settle(page)
     deadline = time.time() + timeout_ms / 1000
     while (await SA._find_field(page, field))[0] is None:

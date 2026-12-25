@@ -55,6 +55,13 @@ JOB_TYPES = {
                          "hint": "Enters the planner sheets you approved on the Itinerary Update screen in SFA: the month "
                                  "template once, then each rep's itinerary (and approves it, if that's on). Sheets not "
                                  "approved yet are left alone. Dry run is on until you switch it off."},
+    "bill_cancel": {"label": "Bill Cancellation – automatic (today only)", "available": True,
+                    "hint": "Reads today's messages in the WhatsApp groups set in Bill Cancellation › Setup, cancels the "
+                            "invoices asked for in SFA (invoice delivery return), reacts to each photo and asks reps to sync "
+                            "invoices SFA doesn't have yet. Anything unclear waits for you. Dry run is on until you switch it off."},
+    "bill_cancel_check": {"label": "Bill Cancellation – evening check (with you)", "available": True,
+                          "hint": "Doesn't open a browser: a Windows notification reminds you to run Find requests for today, so "
+                                  "requests posted after the last automatic run aren't missed."},
     "visit_state": {"label": "Visit state update", "available": False, "hint": "Coming soon."},
     "sequence": {"label": "Sequence update", "available": False, "hint": "Coming soon."},
     "loadings": {"label": "Distributor loadings (prepare)", "available": True,
@@ -78,7 +85,8 @@ TYPE_SWITCH = {"sfa_downloads": "auto_sfa_downloads", "report_early": "auto_sfa_
                "report_sku": "auto_sfa_downloads", "report_pivot": "auto_sfa_downloads", "report_hourly": "auto_sfa_downloads", "master_sync": "auto_master_sync",
                "visit_state": "auto_visit_state", "sequence": "auto_sequence", "loadings": "auto_loadings",
                "distributors": "auto_distributor_sync", "rep_attendance": "auto_rep_attendance",
-               "auto_loadings": "auto_add_loadings", "itinerary_update": "auto_itinerary_update"}
+               "auto_loadings": "auto_add_loadings", "itinerary_update": "auto_itinerary_update",
+               "bill_cancel": "auto_bill_cancel", "bill_cancel_check": "auto_bill_cancel"}
 AUTO_QTY = ("suggested", "stock")            # SFA's suggested quantities | the whole available stock
 AUTO_AFTER = ("auto", "ask", "none")         # after adding: confirm automatically | ask me first | don't confirm
 

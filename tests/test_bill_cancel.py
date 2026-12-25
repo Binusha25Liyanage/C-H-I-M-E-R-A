@@ -1,0 +1,326 @@
+"""
+Bill Cancellation (WhatsApp cancel requests -> SFA invoice delivery returns -> a reaction on the photo):
+  * reading: invoice numbers, cancel words / odd spellings, WhatsApp's copy headers and date chips (day / month order),
+    the sender of a group bubble without a name, a photo's caption + the sender's next message, what a read photo
+    becomes (ready / approval / unreadable / not an invoice / the same invoice twice);
+  * in a real browser against stand-ins built like the real pages (tests/fake_wa_groups.py, tests/fake_invoice_sfa.py):
+      - dry run: today's photos found, read (the reader is mocked — no network), filled in SFA, nothing saved, no
+        reaction, no reply;
+      - for real: the invoice with "cancal" is cancelled (Whole Invoice Based / Wrong Billing), checked on View
+        Invoices (Whole Return) and the photo gets 👍; the one SFA doesn't have gets the "please sync" reply once and
+        is tagged; the one a trusted colleague reacted to is left alone; the odd wording waits for approval; the
+        unreadable number waits for typing; yesterday's photo isn't touched by the automatic (today only) run;
+      - approving + typing a number, then a manual run of just those, cancels them and reacts;
+      - Find requests for yesterday (one group) lists yesterday's photo only.
+Made-up groups, people, invoices and territories only.
+Run:  py -m unittest tests.test_bill_cancel -v
+"""
+
+import base64
+import hashlib
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from datetime import date, timedelta
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "backend"))
+sys.path.insert(0, HERE)
+
+_TMP_HOME = tempfile.mkdtemp()
+os.environ["HOME"] = _TMP_HOME
+os.environ["USERPROFILE"] = _TMP_HOME
+os.environ["CHIMERA_WA_FORCE_HEADLESS"] = "1"
+
+import db  # noqa: E402
+db.APP_DATA_DIR = os.path.join(_TMP_HOME, "Chimera", "data")
+db.DB_PATH = os.path.join(db.APP_DATA_DIR, "chimera.db")
+import automation_store as AS  # noqa: E402
+import sfa_config  # noqa: E402
+import sfa_store  # noqa: E402
+import whatsapp_sender as W  # noqa: E402
+import bill_cancel_store as BS  # noqa: E402
+import bill_cancel_wa as BW  # noqa: E402
+import bill_cancel as BC  # noqa: E402
+
+try:
+    import playwright.async_api  # noqa: F401
+    HAVE_PW = True
+except Exception:
+    HAVE_PW = False
+
+TODAY = date.today()
+YDAY = TODAY - timedelta(days=1)
+GROUP = "Sales Test Group"
+
+
+def setup_db():
+    db.init_db()
+    AS.init_schema()
+    W.init_schema()
+    sfa_store.init_schema() if hasattr(sfa_store, "init_schema") else None
+    BS.init_schema()
+
+
+def fresh():
+    conn = db.get_connection()
+    for t in ("bc_requests", "bc_messages", "bc_runs", "bc_settings"):
+        conn.execute(f"DELETE FROM {t}")
+    conn.commit()
+    conn.close()
+
+
+class ReadingTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        setup_db()
+
+    def setUp(self):
+        fresh()
+
+    def test_invoice_numbers(self):
+        self.assertEqual(BS.norm_invoice(" inv/1000/496/80/495/001238 "), "INV/1000/496/80/495/001238")
+        self.assertEqual(BS.norm_invoice("INV / 1000 / 4 / 8 / 9 / 12"), "INV/1000/4/8/9/12")
+        self.assertEqual(BS.norm_invoice("INV/1000/4?6/80/495/001238"), "")
+        self.assertEqual(BS.norm_invoice("SO/1000/1/2/3/4"), "")
+
+    def test_cancel_words(self):
+        words = BS.DEFAULTS["cancel_words"]
+        self.assertEqual(BS.cancel_word_in("Plz cancal this bill Testville", words), "cancal")
+        self.assertEqual(BS.cancel_word_in("Please CANCEL this", words), "cancel")
+        self.assertEqual(BS.cancel_word_in("cancelled already?", words), "cancel")
+        self.assertEqual(BS.cancel_word_in("pls remov this", words), "")
+        self.assertEqual(BS.cancel_word_in("මේ බිල කැන්සල් කරන්න", words), "කැන්සල්")
+        self.assertIn("cansl", BS.odd_words("pls cansl this", words))
+
+    def test_whatsapp_dates(self):
+        t = date(2026, 12, 25)
+        self.assertEqual(BW.parse_pre("[13:01, 25/12/2026] Mr. Silva: ", t), ("13:01", t, "Mr. Silva"))
+        self.assertEqual(BW.parse_pre("[1:05 pm, 12/25/2026] A: ", t)[:2], ("13:05", t))
+        self.assertEqual(BW.parse_date_text("03/12/2026", t), date(2026, 12, 3))     # Dec 3 (Mar 12 is also past: latest)
+        self.assertEqual(BW.parse_date_text("12/03/2026", t), date(2026, 12, 3))     # Mar 12 or Dec 3 -> the latest past
+        self.assertEqual(BW.parse_date_text("December 20, 2026", t), date(2026, 12, 20))
+        self.assertEqual(BW.chip_date("YESTERDAY", t), date(2026, 12, 24))
+        self.assertEqual(BW.chip_date("MONDAY", t), date(2026, 12, 21))             # 25 Dec 2026 is a Friday
+
+    def test_group_bubbles_and_captions(self):
+        rows = [{"kind": "chip", "text": "TODAY"},
+                {"kind": "msg", "id": "false_g_A1_94771111111@c.us", "member": "94771111111@c.us", "name": "Mr. Silva",
+                 "phone": "+94 77 111 1111", "pre": "", "text": "", "img": "i1", "time": "13:00"},
+                {"kind": "msg", "id": "false_g_A2_94771111111@c.us", "member": "94771111111@c.us", "name": "", "phone": "",
+                 "pre": "[13:01, 25/12/2026] Mr. Silva: ", "text": "Plz cancal this bill Testville", "img": "", "time": "13:01"},
+                {"kind": "msg", "id": "false_g_B1_94772222222@c.us", "member": "94772222222@c.us", "name": "", "phone": "",
+                 "pre": "", "text": "", "img": "i2", "time": "13:02"}]
+        msgs = BW.assign_dates(rows, date(2026, 12, 25))
+        self.assertEqual([m["day"] for m in msgs], ["2026-12-25"] * 3)
+        self.assertEqual(msgs[1]["sender"], "Mr. Silva")
+        self.assertEqual(msgs[2]["sender"], "+94772222222")                # no name shown: the member's number
+        caps = BC._pair_captions(msgs)
+        self.assertEqual(caps["false_g_A1_94771111111@c.us"], "Plz cancal this bill Testville")
+        self.assertEqual(caps["false_g_B1_94772222222@c.us"], "")
+
+    def test_what_a_read_photo_becomes(self):
+        bs = BS.settings()
+        terr = ["Testville", "Sample Town"]
+        r = {"id": 0, "caption": "Plz cancal this bill Testville"}
+        out = BC.classify(r, {"is_invoice": True, "invoice_no": "INV/1/2/3/4/5", "sure": True, "net_amount": "100.00"}, bs, terr)
+        self.assertEqual((out["status"], out["territory_text"], out["cancel_word"]), ("ready", "Testville", "cancal"))
+        out = BC.classify({"id": 0, "caption": "pls remov this"}, {"is_invoice": True, "invoice_no": "INV/1/2/3/4/6", "sure": True}, bs, terr)
+        self.assertEqual(out["status"], "approval")
+        self.assertIn("remov", out["reason"])
+        out = BC.classify(r, {"is_invoice": True, "invoice_no": "INV/1/2/3/4/?", "sure": False}, bs, terr)
+        self.assertEqual((out["status"], out["invoice_read"]), ("unreadable", "INV/1/2/3/4/?"))
+        out = BC.classify(r, {"is_invoice": False}, bs, terr)
+        self.assertEqual(out["status"], "not_invoice")
+        rid = BS.add({"msg_key": "x|1", "invoice_no": "INV/1/2/3/4/5", "status": "cancelled", "sender": "A", "msg_date": "2026-12-25"})
+        out = BC.classify({"id": rid + 1, "caption": "cancel"}, {"is_invoice": True, "invoice_no": "INV/1/2/3/4/5", "sure": True}, bs, terr)
+        self.assertEqual(out["status"], "already")
+
+    def test_typed_numbers_and_decisions(self):
+        rid = BS.add({"msg_key": "g|1", "chat": GROUP, "data_id": "1", "msg_date": TODAY.isoformat(), "status": "unreadable",
+                      "invoice_read": "INV/1/2/?/4/5"})
+        ok, msg = BS.decide(rid, "approve", "INV/1/2")
+        self.assertFalse(ok)
+        ok, msg = BS.decide(rid, "approve", "INV/1/2/3/4/5")
+        self.assertTrue(ok, msg)
+        self.assertEqual(BS.get(rid)["status"], "approved")
+        ok, msg, _ = BS.add_typed("INV/1/2/3/4/5", TODAY.isoformat())
+        self.assertFalse(ok)                                               # already on the list
+        ok, msg, nid = BS.add_typed("INV/9/9/9/9/9", TODAY.isoformat(), "Testville")
+        self.assertTrue(ok)
+        self.assertEqual([r["id"] for r in BS.to_cancel()], [rid, nid])
+
+    def test_settings_validation(self):
+        ok, _ = BS.save_settings({"chats": ["A", "a", " B "], "tag_days": "4", "dry_run": "0", "emoji": "✅"})
+        self.assertTrue(ok)
+        s = BS.settings()
+        self.assertEqual((s["chats"], s["tag_days"], s["dry_run"], s["emoji"]), (["A", "B"], 4, False, "✅"))
+        self.assertFalse(BS.save_settings({"reply_text": "  "})[0])
+        self.assertFalse(BS.save_settings({"invoice_url": "lakmee"})[0])
+
+
+def _png(color, label):
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (800, 1000), color)
+    ImageDraw.Draw(im).text((40, 40), label, fill=(0, 0, 0))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+@unittest.skipUnless(HAVE_PW, "Playwright not installed")
+class BrowserTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        setup_db()
+        import fake_invoice_sfa as FS
+        import fake_wa_groups as FW
+        t, y = TODAY.isoformat(), YDAY.isoformat()
+        tdm, ydm = TODAY.strftime("%d/%m/%Y"), YDAY.strftime("%d/%m/%Y")
+        cls.photos, cls.reads = {}, {}
+
+        def photo(key, color, reply):
+            b = _png(color, key)
+            cls.reads[hashlib.sha256(b).hexdigest()] = reply
+            return "data:image/png;base64," + base64.b64encode(b).decode()
+        silva, perera, boss = ("Mr. Silva", "+94 77 111 1111", "94771111111@c.us"), \
+            ("Mr. Perera", "+94 71 222 2222", "94712222222@c.us"), ("Ms. Admin", "+94 70 333 3333", "94703333333@c.us")
+        M = FW.make_msg
+        g = "120363000000000001@g.us"
+        cls.msgs = [
+            M("Y1", g, y, "YESTERDAY", ydm, "16:05", *silva, img=photo("old", (240, 240, 250),
+              {"is_invoice": True, "invoice_no": "INV/1000/1/1/1/000900", "sure": True, "net_amount": "900.00"})),
+            M("Y2", g, y, "YESTERDAY", ydm, "16:06", *silva, text="cancel this one Testville"),
+            M("T0", g, t, "TODAY", tdm, "09:00", *perera, text="Good morning team"),
+            M("T1", g, t, "TODAY", tdm, "10:20", *silva, img=photo("ok", (250, 250, 250),
+              {"is_invoice": True, "invoice_no": "INV/1000/1/1/1/001238", "sure": True, "net_amount": "7,646.00"})),
+            M("T2", g, t, "TODAY", tdm, "10:21", *silva, text="Plz cancal this bill Testville"),
+            M("T3", g, t, "TODAY", tdm, "11:02", *perera, img=photo("nosync", (250, 245, 240),
+              {"is_invoice": True, "invoice_no": "INV/1000/2/2/2/002113", "sure": True, "net_amount": "2,325.00"}),
+              text="cancel pls Sample Town"),
+            M("T4", g, t, "TODAY", tdm, "11:40", *perera, img=photo("trusted", (245, 250, 240),
+              {"is_invoice": True, "invoice_no": "INV/1000/2/2/2/000552", "sure": True}),
+              text="cancel", reactions=[{"e": "👍", "who": "Ms. Admin"}]),
+            M("T5", g, t, "TODAY", tdm, "12:15", *silva, img=photo("odd", (240, 250, 250),
+              {"is_invoice": True, "invoice_no": "INV/1000/1/1/1/000874", "sure": True, "net_amount": "3,120.00"}),
+              text="pls remov this Testville"),
+            M("T6", g, t, "TODAY", tdm, "13:30", *perera, img=photo("blurry", (250, 240, 250),
+              {"is_invoice": True, "invoice_no": "INV/1000/2/2/?/0012??", "sure": False}), text="cancel Sample Town"),
+            M("T7", g, t, "TODAY", tdm, "13:45", *perera, img=photo("route", (200, 220, 200), {"is_invoice": False})),
+        ]
+        cls.wa = FW.FakeWAGroups({GROUP: cls.msgs, "Other Group": [M("O1", "x@g.us", t, "TODAY", tdm, "08:00", *perera, text="hi")]})
+        inv = lambda i, no, d, terr, net: {"id": i, "inv": no, "date": d, "territory": terr, "customer": f"Outlet {i}",
+                                           "net": net, "rep": "Test Rep", "dist": "Test Distributor", "route": "R1"}
+        cls.sfa = FS.FakeInvoiceSFA([inv(1, "INV/1000/1/1/1/001238", t, "Testville", "7,646.00"),
+                                     inv(2, "INV/1000/1/1/1/000874", t, "Testville", "3,120.00"),
+                                     inv(3, "INV/1000/2/2/2/001299", t, "Sample Town", "1,105.00"),
+                                     inv(4, "INV/1000/1/1/1/000900", y, "Testville", "900.00"),
+                                     inv(5, "INV/1000/9/9/9/000001", t, "Testville", "50.00")])
+        os.makedirs(sfa_config.CONFIG_DIR, exist_ok=True)
+        with open(sfa_config.CONFIG_PATH, "w") as f:
+            json.dump({"login_url": cls.sfa.url + "/login", "username": "tester", "password": "secret", "browser": "chrome"}, f)
+        AS.save_automation_settings({"side_by_side": "1", "headless": "1", "wa_show_browser": "0", "wa_attempts": "1"})
+        cls.patches = [mock.patch.object(W, "WA_URL", cls.wa.url),
+                       mock.patch.object(BC, "read_photo", side_effect=cls._read),
+                       mock.patch.object(BC.IP, "known_territories", return_value=["Testville", "Sample Town"])]
+        for p in cls.patches:
+            p.start()
+
+    @classmethod
+    def _read(cls, path, st):
+        with open(path, "rb") as f:
+            return cls.reads[hashlib.sha256(f.read()).hexdigest()]
+
+    @classmethod
+    def tearDownClass(cls):
+        for p in cls.patches:
+            p.stop()
+        cls.wa.stop()
+        cls.sfa.stop()
+
+    def _settings(self, **kw):
+        BS.save_settings({"chats": [GROUP], "trusted": [{"name": "Ms. Admin", "phone": ""}],
+                          "invoice_url": self.sfa.url + "/it/invoice", **kw})
+
+    def _status(self):
+        return {r["invoice_no"] or r["invoice_read"] or r["msg_time"]: r["status"] for r in BS.query("1=1")}
+
+    def test_1_dry_run_then_for_real(self):
+        fresh()
+        self._settings(dry_run=True)
+        res = BC.run(mode="auto")
+        self.assertTrue(res["ok"], (res, BC.log_text()))
+        st = self._status()
+        self.assertEqual(st["INV/1000/1/1/1/001238"], "dry_run", BC.log_text())
+        self.assertEqual(st["INV/1000/1/1/1/000874"], "approval")
+        self.assertEqual(st["INV/1000/2/2/?/0012??"], "unreadable")
+        self.assertEqual(st["INV/1000/2/2/2/002113"], "not_in_sfa")
+        self.assertEqual(st["11:40"], "others")                             # Ms. Admin had reacted
+        self.assertEqual(st["13:45"], "not_invoice")
+        self.assertNotIn("INV/1000/1/1/1/000900", st)                       # yesterday: not today's run
+        self.assertEqual(self.sfa.returns, [])
+        self.assertEqual(self.wa.reactions, [])
+        self.assertEqual(self.wa.replies, [])
+        msgs = BS.messages(GROUP, TODAY.isoformat())
+        self.assertEqual(len(msgs), 8)                                      # the day's transcript, for the Find pop-up
+
+        BS.save_settings({"dry_run": False})
+        reads = BC.read_photo.call_count
+        res = BC.run(mode="auto")
+        self.assertTrue(res["ok"], (res, BC.log_text()))
+        self.assertEqual(BC.read_photo.call_count, reads)                   # each photo is read once
+        st = self._status()
+        self.assertEqual(st["INV/1000/1/1/1/001238"], "cancelled", BC.log_text())
+        self.assertEqual(self.sfa.returns, [{"id": 1, "type": "Whole Invoice Based", "reason": "Wrong Billing"}])
+        r = next(x for x in BS.query("1=1") if x["invoice_no"] == "INV/1000/1/1/1/001238")
+        self.assertEqual(r["sfa_return"], "Whole Return")
+        self.assertEqual([(x["id"], x["emoji"]) for x in self.wa.reactions], [("T1", "👍")])
+        self.assertEqual([x["to"] for x in self.wa.replies], ["T3"])
+        self.assertIn("Please Sync your Device", self.wa.replies[0]["text"])
+        n = next(x for x in BS.query("1=1") if x["invoice_no"] == "INV/1000/2/2/2/002113")
+        self.assertEqual((n["tagged"], n["status"]), (1, "not_in_sfa"))
+
+        res = BC.run(mode="auto")                                           # again: the reply isn't sent twice
+        self.assertTrue(res["ok"], (res, BC.log_text()))
+        self.assertEqual(len(self.wa.replies), 1)
+        self.assertEqual(len(self.wa.reactions), 1)
+
+        # you approve the odd wording and type the unreadable number; a manual run of just those
+        odd = next(x for x in BS.query("1=1") if x["invoice_no"] == "INV/1000/1/1/1/000874")
+        blur = next(x for x in BS.query("1=1") if x["invoice_read"] == "INV/1000/2/2/?/0012??")
+        self.assertTrue(BS.decide(odd["id"], "approve")[0])
+        self.assertTrue(BS.decide(blur["id"], "approve", "INV/1000/2/2/2/001299")[0])
+        res = BC.run(mode="process", ids=[odd["id"], blur["id"]])
+        self.assertTrue(res["ok"], (res, BC.log_text()))
+        self.assertEqual(BS.get(odd["id"])["status"], "cancelled", BC.log_text())
+        self.assertEqual(BS.get(blur["id"])["status"], "cancelled")
+        self.assertEqual(sorted(x["id"] for x in self.wa.reactions), ["T1", "T5", "T6"])
+
+    def test_2_find_requests_for_yesterday(self):
+        fresh()
+        self._settings(dry_run=True)
+        before = len(self.sfa.returns)
+        res = BC.run(mode="scan", day=YDAY.isoformat(), chats=[GROUP])
+        self.assertTrue(res["ok"], (res, BC.log_text()))
+        rows = BS.for_day(YDAY.isoformat(), [GROUP])
+        self.assertEqual([(r["invoice_no"], r["status"]) for r in rows], [("INV/1000/1/1/1/000900", "ready")])
+        self.assertEqual(rows[0]["caption"], "cancel this one Testville")
+        self.assertEqual(len(self.sfa.returns), before)                     # scanning never touches SFA
+
+    def test_3_reads_options_from_sfa(self):
+        fresh()
+        self._settings()
+        res = BC.run(mode="options")
+        self.assertTrue(res["ok"], (res, BC.log_text()))
+        o = BS.settings()["options"]
+        self.assertEqual(o["return_types"], ["Whole Invoice Based", "Item Based"])
+        self.assertEqual(o["reasons"], ["Wrong Billing", "Customer Refused", "Damaged Goods"])
+
+
+if __name__ == "__main__":
+    unittest.main()

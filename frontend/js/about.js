@@ -62,11 +62,12 @@ const ABOUT_SERVICES = [
     ["truck", "Distributor Loadings", "beta", "Suggested quantities, Add loading (answers SFA's confirmation), then Prepare → View Loadings by territory and date → Confirm, which always waits for you."],
     ["truck", "Auto add loadings", "beta", "On schedule, adds loadings for the territories you choose — SFA's suggested quantities or the whole stock. Territories SFA suggests nothing for are paused and asked about once; then confirm automatically, ask first, or leave them."],
     ["users", "Distributor list update", "beta", "Keeps the Loadings distributor list in step with SFA's Users page, on schedule or by button."],
+    ["file", "Bill Cancellation", "beta", "Invoices people ask to cancel in your WhatsApp groups (an invoice photo + \u201cplz cancel\u201d) are read, cancelled in SFA as a whole-invoice delivery return and reacted to with your emoji. Odd wording or an unreadable number waits for you; an invoice not in SFA yet gets a \u201cplease sync\u201d reply and is tagged — dry run first."],
   ]],
   ["Outlets & routes", [
     ["map", "Daily itinerary", "beta", "From 23:59 the next day's route of every working territory is read from SFA — and caught up if the PC was off."],
     ["list", "Visit sequence & Visit State", "beta", "Reps' route sheets are previewed against SFA, approved, then each outlet's sequence and Visit State saved — dry run first, with an audit log."],
-    ["calendar", "Itinerary Update", "beta", "Route wise Target Planner sheets (handwritten photos and scans read by the Claude API, or the Excel template) become the reps' monthly itineraries in SFA: checked against the picture, approved, then the month template, each itinerary and its approval — dry run first."],
+    ["calendar", "Itinerary Update", "beta", "Route wise Target Planner sheets (handwritten photos and scans read by the Claude or Gemini API, or the Excel template) become the reps' monthly itineraries in SFA: checked against the picture, approved, then the month template, each itinerary and its approval — dry run first."],
   ]],
   ["Control & app", [
     ["layers", "Side by side", "beta", "Report downloads, loadings, rep attendance and outlet updates run at the same time, sharing one SFA login; the same kind waits in a queue, and a time that never ran shows as Missed."],
@@ -132,13 +133,21 @@ const ABOUT_FLOWS = [
     ["list", "Save", "Outlet by outlet", "Each changed outlet's sequence and Visit State is saved in SFA, with an audit log. Dry run available."],
   ]},
   { id: "itupdate", label: "Itinerary Update", icon: "calendar", steps: [
-    ["file", "Sheets", "Photo · Scan · Excel", "Route wise Target Planner sheets are added; photos, scans and PDFs are read by the Claude API (handwriting), Excel planners directly."],
+    ["file", "Sheets", "Photo · Scan · Excel", "Route wise Target Planner sheets are added; photos, scans and PDFs are read by the Claude API or the Gemini API (your choice), Excel planners directly."],
     ["route", "Match", "SFA's active routes", "Each written route is matched to one of the territory's active SFA routes (Data Sync › Routes); Sundays, poya days and holidays are set from the sheet."],
     ["eye", "Check", "Next to the picture", "You check every day against the sheet's picture — close or unknown routes and routes on a Sunday are marked — then approve it."],
     ["calendar", "Month template", "Once a month", "If SFA has no template for the month, it's made from Chimera's calendar (Working day / Holiday / Poya day); an existing one is left alone."],
     ["shield", "Already there?", "Never twice", "If the rep already has that month in SFA, nothing is added — Chimera lists the days that differ and the empty days the sheet would fill."],
     ["list", "Itinerary", "Day by day", "Add SR Individual Itinerary: distributor, rep, month, then each day's WD / H / PD and route — SAVE, Yes, Good job."],
     ["check", "Approve", "Itinerary Approval", "If switched on, the new itinerary is approved in SFA (Yes, approve it!). Dry run fills everything but saves nothing."],
+  ]},
+  { id: "billcancel", label: "Bill Cancellation", icon: "file", steps: [
+    ["chat", "Watch", "Your WhatsApp groups", "The groups set in Setup are opened (scheduled runs: today's messages only; Find requests: the day and groups you pick)."],
+    ["eye", "Photos", "Nobody dealt with yet", "Invoice photos without your reaction (or one from the people who also cancel invoices) are saved with their caption and the sender's next message."],
+    ["file", "Read", "Claude or Gemini", "Each photo is read once: is it an invoice, its number and net amount. A cancel word goes ahead; odd wording waits for your approval with a screenshot of the chat; an unreadable number waits for you to type it."],
+    ["shield", "Find in SFA", "View Invoices", "Date From / To = the message's day, Search, then the number in the table's search box. Not there: the rep gets a \u201cplease sync\u201d reply and the invoice is tagged; already returned: just reacted to; territory or amount different: asks you."],
+    ["list", "Cancel", "Delivery return", "\u21ba under ON DELIVERY RETURN → Return Type + Reasons (your Setup values) → SAVE → Yes → Good job, then checked again on View Invoices."],
+    ["check", "React", "Your emoji", "The photo gets your reaction in WhatsApp, so everyone sees it's done. Dry run fills SFA without saving and doesn't react or reply."],
   ]},
   { id: "whatsapp", label: "WhatsApp", icon: "chat", steps: [
     ["grid", "Rules", "Per chat", "Each chat has its reports, manager groups, caption and page orientation."],

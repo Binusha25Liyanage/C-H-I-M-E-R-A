@@ -36,6 +36,8 @@ def main(argv=None):
     try:
         import itinerary_planner
         itinerary_planner.init_schema()
+        import bill_cancel_store
+        bill_cancel_store.init_schema()
     except Exception as e:
         print(f"Itinerary Update: {e}")
     if "--now" in argv:

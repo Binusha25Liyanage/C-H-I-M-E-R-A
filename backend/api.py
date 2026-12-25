@@ -64,6 +64,9 @@ class Api:
         import itinerary_planner
         itinerary_planner.init_schema()
         itinerary_planner.mark_interrupted()
+        import bill_cancel_store
+        bill_cancel_store.init_schema()
+        bill_cancel_store.mark_interrupted()
         # IMPORTANT: anything that is not an API method must start with "_".
         # pywebview walks every public attribute of this object to build
         # window.pywebview.api — walking into the native window or the
@@ -908,9 +911,9 @@ class Api:
         today = _date.today()
         nxt = (today.year + (today.month == 12), today.month % 12 + 1)
         return {"ok": True, "plans": IP.list_plans(), "live": IU.LIVE.snapshot(), "runs": IP.list_runs(15),
-                "settings": {k: st[k] for k in ("dry_run", "approve", "model", "template_url", "template_create_url",
-                                                 "create_url", "approval_url")},
-                "key": IP.key_info(), "routes": SS.routes_info(), "territories": IP.known_territories(),
+                "settings": {k: st[k] for k in ("dry_run", "approve", "model", "reader", "gemini_model", "template_url",
+                                                 "template_create_url", "create_url", "approval_url")},
+                "key": IP.key_info(st["reader"]), "keys": {p: IP.key_info(p) for p in IP.READERS}, "routes": SS.routes_info(), "territories": IP.known_territories(),
                 "next_month": {"year": nxt[0], "month": nxt[1]}, "step_labels": IU.STEP_LABELS,
                 "type_names": IP.TYPE_NAMES}
 
@@ -924,7 +927,9 @@ class Api:
             "Planner sheets (*.jpg;*.jpeg;*.png;*.webp;*.pdf;*.xlsx;*.xlsm)", "All files (*.*)"))
         if not paths:
             return {"ok": False, "message": "No file selected."}
-        res = IP.add_files(list(paths) if isinstance(paths, (list, tuple)) else [paths], model=IU.settings()["model"])
+        st = IU.settings()
+        res = IP.add_files(list(paths) if isinstance(paths, (list, tuple)) else [paths], reader=st["reader"],
+                           model=st["gemini_model"] if st["reader"] == "gemini" else st["model"])
         return {"ok": any(r["ok"] for r in res), "results": res}
 
     def get_planner(self, plan_id):
@@ -998,6 +1003,12 @@ class Api:
         for k in ("dry_run", "approve"):
             if k in v:
                 out["ip_" + k] = "1" if v[k] else "0"
+        if "reader" in v:
+            if v["reader"] not in ("claude", "gemini"):
+                return {"ok": False, "message": "Choose Claude or Gemini."}
+            out["ip_reader"] = v["reader"]
+        if "gemini_model" in v:
+            out["ip_gemini_model"] = str(v["gemini_model"] or "").strip()
         for k in ("model", "template_url", "template_create_url", "create_url", "approval_url"):
             if k in v and str(v[k]).strip():
                 val = str(v[k]).strip()
@@ -1007,10 +1018,10 @@ class Api:
         ok, msg = automation_store.save_automation_settings(out)
         return {"ok": ok, "message": "Saved." if ok else msg}
 
-    def save_claude_key(self, key):
+    def save_claude_key(self, key, provider="claude"):
         import itinerary_planner as IP
-        ok, msg = IP.save_key(key)
-        return {"ok": ok, "message": msg, "key": IP.key_info()}
+        ok, msg = IP.save_key(key, provider)
+        return {"ok": ok, "message": msg, "key": IP.key_info(provider)}
 
     def save_planner_template(self, year=None, month=None, territory=""):
         import itinerary_planner as IP
@@ -1034,6 +1045,120 @@ class Api:
     def get_itinerary_run_log(self, run_id):
         import itinerary_planner as IP
         return {"ok": True, "text": IP.run_log(int(run_id))}
+
+    # ---------------- Bill Cancellation (WhatsApp cancel requests -> SFA invoice delivery returns) ----------------
+    def _bc_row(self, r, thumb=False):
+        out = {k: r[k] for k in ("id", "chat", "msg_date", "msg_time", "sender", "sender_phone", "caption", "source",
+                                 "invoice_read", "invoice_no", "photo_amount", "photo_customer", "territory_text",
+                                 "cancel_word", "status", "reason", "approved", "reacted_by", "sfa_territory", "sfa_amount",
+                                 "sfa_customer", "sfa_rep", "sfa_return", "cancelled_at", "reacted_at", "replied_at", "tagged",
+                                 "tag_since", "last_checked", "checks", "data_id")}
+        out["has_image"] = bool(r["image_path"] and os.path.exists(r["image_path"]))
+        out["has_shot"] = bool(r["shot_path"] and os.path.exists(r["shot_path"]))
+        if thumb and out["has_image"]:
+            out["thumb"] = self._small_image(r["image_path"], 160)
+        return out
+
+    def _small_image(self, path, size):
+        import base64
+        import io
+        try:
+            from PIL import Image, ImageOps
+            with Image.open(path) as im:
+                im = ImageOps.exif_transpose(im).convert("RGB")
+                im.thumbnail((size, size))
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=80)
+            return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+        except Exception:
+            return ""
+
+    def get_bill_cancel(self):
+        import bill_cancel as BC
+        import bill_cancel_store as BS
+        import itinerary_planner as IP
+        from datetime import date as _date
+        st = BC.settings()
+        today = _date.today().isoformat()
+        return {"ok": True, "today": today, "settings": BS.settings(), "auto": st["auto"],
+                "reader": {"name": IP.READERS[st["reader"]], "key": IP.key_info(st["reader"])},
+                "requests": [self._bc_row(r) for r in BS.screen_list(today)],
+                "tagged": [self._bc_row(r) for r in BS.tagged()], "counts": BS.counts(today), "runs": BS.list_runs(15),
+                "live": BC.LIVE.snapshot(), "step_labels": BC.STEP_LABELS, "emojis": BS.EMOJIS,
+                "wa": whatsapp_sender.linked_status(), "wa_live": whatsapp_sender.WA.snapshot()}
+
+    def save_bill_cancel_settings(self, values):
+        import bill_cancel_store as BS
+        ok, msg = BS.save_settings(values or {})
+        return {"ok": ok, "message": msg, "settings": BS.settings()}
+
+    def get_bill_cancel_day(self, day, chats=None):
+        """The Find pop-up: the day's invoice photos (with small pictures) and the chats' messages."""
+        import bill_cancel_store as BS
+        chats = [c for c in (chats or []) if c] or BS.scanned_chats(day)
+        rows = BS.for_day(day, chats)
+        photos = [self._bc_row(r, thumb=True) for r in BS.for_day(day, chats, include_photos=True)
+                  if r["status"] == "not_invoice"]
+        msgs = {}
+        for c in chats:
+            ms = BS.messages(c, day)
+            msgs[c] = [{**m, "image_path": "", "has_image": bool(m["image_path"] and os.path.exists(m["image_path"])),
+                        "path_key": m["data_id"]} for m in ms]
+        return {"ok": True, "day": day, "chats": chats, "requests": [self._bc_row(r, thumb=True) for r in rows],
+                "photos": photos, "messages": msgs}
+
+    def get_bill_cancel_message_image(self, chat, day, data_id):
+        import bill_cancel_store as BS
+        for m in BS.messages(chat, day):
+            if m["data_id"] == data_id and m["image_path"] and os.path.exists(m["image_path"]):
+                return {"ok": True, "image": self._small_image(m["image_path"], 1400)}
+        return {"ok": False, "message": "That photo wasn't saved (only photos nobody had dealt with are saved)."}
+
+    def get_bill_cancel_request(self, request_id):
+        import bill_cancel_store as BS
+        r = BS.get(int(request_id))
+        if not r:
+            return {"ok": False, "message": "That request is gone."}
+        return {"ok": True, "request": self._bc_row(r),
+                "image": self._small_image(r["image_path"], 1400) if r["image_path"] and os.path.exists(r["image_path"]) else "",
+                "shot": self._small_image(r["shot_path"], 1100) if r["shot_path"] and os.path.exists(r["shot_path"]) else "",
+                "odd": BS.odd_words(r["caption"], BS.settings()["cancel_words"])}
+
+    def decide_bill_cancel(self, request_id, action, invoice_no=None, territory=None, add_word=None):
+        import bill_cancel_store as BS
+        ok, msg = BS.decide(int(request_id), action, invoice_no, territory)
+        if ok and add_word:
+            s = BS.settings()
+            BS.save_settings({"cancel_words": s["cancel_words"] + [str(add_word).lower()]})
+        return {"ok": ok, "message": msg}
+
+    def add_bill_cancel_invoice(self, invoice_no, day, territory="", link_id=None, chat=""):
+        import bill_cancel_store as BS
+        ok, msg, rid = BS.add_typed(invoice_no, day, territory or "", int(link_id) if link_id else None, chat or "")
+        return {"ok": ok, "message": msg, "id": rid}
+
+    def untag_bill_cancel(self, request_id):
+        import bill_cancel_store as BS
+        BS.untag(int(request_id))
+        return {"ok": True, "message": "Tag removed."}
+
+    def start_bill_cancel(self, mode="auto", ids=None, day=None, chats=None, show_browser=False):
+        import bill_cancel as BC
+        mode = mode if mode in ("auto", "scan", "process", "options") else "auto"
+        if mode == "process" and not ids:
+            return {"ok": False, "message": "Tick at least one invoice first."}
+        return BC.start_background(mode=mode, trigger="manual", day=day or None,
+                                   chats=[c for c in chats if c] if chats else None,
+                                   ids=[int(x) for x in ids] if ids else None, headless=False if show_browser else None)
+
+    def stop_bill_cancel(self):
+        import bill_cancel as BC
+        was = BC.force_stop()
+        return {"ok": True, "message": "Stopped." if was else "Bill cancellation wasn't running."}
+
+    def get_bill_cancel_run_log(self, run_id):
+        import bill_cancel_store as BS
+        return {"ok": True, "text": BS.run_log(int(run_id))}
 
     def save_sync_item(self, data):
         import data_sync

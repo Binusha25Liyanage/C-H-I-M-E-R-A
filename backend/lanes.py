@@ -6,6 +6,7 @@ Every job that works in SFA belongs to a lane:
     loadings    distributor loadings: add, prepare, confirm, distributor list update
     attendance  rep attendance
     outlets     itinerary reading + outlet visit sequence / Visit State
+    sales       bill cancellation (invoices cancelled from WhatsApp requests)
     data        Data Sync (reading SFA data into Chimera; its built-in items also take their own lane)
 One job per lane at a time; jobs in different lanes run side by side (each in its own browser, sharing one SFA
 login — see sfa_automation._login). With "Run SFA jobs side by side" off (Schedules), there is one lane for
@@ -21,9 +22,11 @@ LANE_MODULES = {
     "attendance": ("rep_attendance_automation",),
     "outlets": ("itinerary_automation", "sequence_automation", "itinerary_update"),
     "data": ("data_sync",),
+    "sales": ("bill_cancel",),
 }
 LABELS = {"reports": "a report download", "loadings": "a loadings job", "attendance": "rep attendance",
-          "outlets": "an outlet updates / itinerary job", "data": "a Data Sync"}
+          "outlets": "an outlet updates / itinerary job", "data": "a Data Sync",
+          "sales": "a bill cancellation"}
 
 
 def job_lane(job_type):
@@ -33,6 +36,8 @@ def job_lane(job_type):
         return "loadings"
     if job_type == "rep_attendance":
         return "attendance"
+    if job_type in ("bill_cancel", "bill_cancel_check"):
+        return "sales"
     if job_type == "master_sync":
         return "data"
     if job_type in ("outlet_updates", "itinerary", "sequence", "visit_state", "itinerary_update"):

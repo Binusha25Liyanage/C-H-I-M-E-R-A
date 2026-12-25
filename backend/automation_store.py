@@ -93,11 +93,14 @@ DEFAULT_AUTOMATION = {
     "ip_dry_run": "1",                   # Itinerary Update: fill everything in SFA but don't press SAVE (switch off after testing)
     "ip_approve": "1",                   #   approve the new itinerary in SFA's Itinerary Approval after saving it
     "ip_model": "claude-sonnet-5-5",     #   Claude model that reads handwritten planner sheets
+    "ip_reader": "claude",               #   who reads photos / scans: claude | gemini
+    "ip_gemini_model": "",               #   Gemini model ('' = the newest Flash model the key may use)
     "ip_template_url": "https://lakmee.salespro.lk/it/month-template",              # View Month Template
     "ip_template_create_url": "https://lakmee.salespro.lk/it/month-template/create",  # Add Month Template
     "ip_create_url": "https://lakmee.salespro.lk/it/month-itinerary/create",        # Add SR Individual Itinerary
     "ip_approval_url": "https://lakmee.salespro.lk/it/Itinerary/Approval/index",    # Itinerary Approval
     "auto_itinerary_update": "1",        #   Schedules › Automations switch for the job type
+    "auto_bill_cancel": "1",             # Bill Cancellation: Schedules › Automations switch (its settings: bill_cancel_store)
     "att_url": "https://lakmee.salespro.lk/it/repattendancereport2",   # SFA REP ATTENDANCE REPORT
     "att_style": "both",                 # rep attendance images: classic | professional | both (built)
     "att_send_style": "classic",         #   the look sent to WhatsApp when both are built
@@ -496,7 +499,7 @@ def save_automation_settings(values):
         elif k in ("paused", "side_by_side", "auto_add_loadings", "headless", "use_task_scheduler", "wa_auto_send", "wa_show_browser", "data_saver",
                    "auto_sfa_downloads", "auto_build_reports", "auto_master_sync", "auto_visit_state", "auto_sequence",
                    "auto_loadings", "auto_outlet_updates", "auto_distributor_sync", "add_loading_dry_run",
-                   "seq_need_approval", "seq_dry_run", "ip_dry_run", "ip_approve", "auto_itinerary_update", "notify_desktop", "notify_started", "notify_approval",
+                   "seq_need_approval", "seq_dry_run", "ip_dry_run", "ip_approve", "auto_itinerary_update", "auto_bill_cancel", "notify_desktop", "notify_started", "notify_approval",
                    "notify_finished", "notify_failed", "att_send_pdf", "auto_rep_attendance", "att_by_manager"):
             v = "1" if v.lower() in ("1", "true", "on", "yes") else "0"
         elif k in LOOK_CHOICES:
@@ -695,9 +698,10 @@ def mark_interrupted_runs():
 # ---------------------------------------------------------------------------
 # Cross-process lock
 # ---------------------------------------------------------------------------
-LANES = ("reports", "loadings", "attendance", "outlets", "data")
+LANES = ("reports", "loadings", "attendance", "outlets", "data", "sales")
 LANE_LABELS = {"reports": "report download", "loadings": "loadings", "attendance": "rep attendance",
-               "outlets": "outlet updates / itinerary", "data": "Data Sync"}
+               "outlets": "outlet updates / itinerary", "data": "Data Sync",
+               "sales": "bill cancellation"}
 
 
 def side_by_side():

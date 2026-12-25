@@ -322,6 +322,21 @@ async def _launch(p, browser_key, headless):
                                "'py -m playwright install chromium'.")
 
 
+async def goto(page, url, timeout_ms):
+    """page.goto that survives SFA's own redirect after a "Good job!" OK (it interrupts the next navigation)."""
+    for attempt in (1, 2, 3):
+        try:
+            return await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+        except Exception as e:
+            if "interrupted by another navigation" not in str(e) or attempt == 3:
+                raise
+            try:
+                await page.wait_for_load_state("domcontentloaded", timeout=10000)
+            except Exception:
+                pass
+            await page.wait_for_timeout(800)
+
+
 async def _settle(page, timeout_ms=8000):
     try:
         await page.wait_for_load_state("networkidle", timeout=timeout_ms)

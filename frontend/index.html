@@ -58,6 +58,7 @@
         <button class="nav-btn" data-view="automation" data-tab="history"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l4 2"/></svg><span>Run History</span></button>
         <div class="nav-group">Distribution</div>
         <button class="nav-btn" data-view="loadings"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 4h13v11H1z"/><path d="M14 8h4l3 3v4h-7"/><circle cx="5.5" cy="17.5" r="2"/><circle cx="17.5" cy="17.5" r="2"/></svg><span>Distributor Loadings</span><em class="nav-badge" id="nav-load-badge" style="display:none"></em></button>
+        <button class="nav-btn" data-view="bill-cancel"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h9l5 5v15H6z"/><path d="M15 2v5h5"/><path d="M9.5 12.5l5 5M14.5 12.5l-5 5"/></svg><span>Bill Cancellation</span><em class="nav-badge" id="nav-bc-badge" style="display:none"></em></button>
         <div class="nav-group">Attendance</div>
         <button class="nav-btn" data-view="rep-attendance"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/><path d="M9 15l2 2 4-4"/></svg><span>Rep Attendance</span><em class="nav-badge" id="nav-att-badge" style="display:none;"></em></button>
         <div class="nav-group">Delivery</div>
@@ -837,11 +838,20 @@
             <h3>Settings</h3>
             <label class="ds-switch"><span class="switch2"><input type="checkbox" id="iu-dry"><span></span></span> <b>Dry run</b> &mdash; fill everything in SFA but don't press SAVE (switch off after testing on the test distributor)</label>
             <label class="ds-switch" style="margin-top:8px;"><span class="switch2"><input type="checkbox" id="iu-approve"><span></span></span> <b>Approve in SFA</b> after saving (ITINERARY &rsaquo; Itinerary Approval)</label>
-            <div class="form-row" style="margin-top:12px;">
-              <label>Claude API key (reads handwritten sheets)<input type="password" id="iu-key" autocomplete="off"></label>
+            <div style="margin-top:14px;"><b>Who reads photos and scans</b> <span class="hint">(Excel planners are read by Chimera itself)</span></div>
+            <div class="iu-readers">
+              <label><input type="radio" name="iu-reader" value="claude"> <b>Claude API</b> <span class="hint">— paid per sheet (prepaid credits); what you send isn't used for training</span></label>
+              <label><input type="radio" name="iu-reader" value="gemini"> <b>Gemini API</b> <span class="hint">— has a free tier (a few sheets a minute); on the free tier Google may use what you send to improve its products</span></label>
+            </div>
+            <div class="form-row" id="iu-claude-row" style="margin-top:8px;">
+              <label>Claude API key <span class="hint" id="iu-key-claude-state"></span><input type="password" id="iu-key" autocomplete="off"></label>
               <label>Claude model<input id="iu-model"></label>
             </div>
-            <p class="hint" style="margin:2px 0 8px;">The key is kept on this PC only (in your Chimera settings folder, never in the project). Each sheet photo is sent to the Claude API to be read.</p>
+            <div class="form-row" id="iu-gemini-row" style="margin-top:8px;">
+              <label>Gemini API key <span class="hint">(Google AI Studio &rsaquo; Get API key)</span> <span class="hint" id="iu-key-gemini-state"></span><input type="password" id="iu-gkey" autocomplete="off"></label>
+              <label>Gemini model <span class="hint">(blank = newest Flash model your key may use)</span><input id="iu-gmodel" placeholder="automatic"></label>
+            </div>
+            <p class="hint" style="margin:2px 0 8px;">Keys are kept on this PC only (in your Chimera settings folder, never in the project). Each sheet photo is sent to the reader you choose.</p>
             <details><summary class="hint">SFA page addresses</summary>
               <div class="form-row" style="margin-top:8px;">
                 <label>View Month Template<input id="iu-template_url"></label>
@@ -861,6 +871,107 @@
             <h3>Recent runs</h3>
             <table class="report-table am-table"><thead><tr><th>When</th><th>Started by</th><th>Result</th><th></th></tr></thead>
               <tbody id="iu-runs"></tbody></table>
+          </div>
+        </section>
+        <section id="view-bill-cancel" class="view" style="display:none;">
+          <div class="ds-head">
+            <p class="hint" style="margin:0;flex:1;min-width:320px;">Chimera reads the invoice photos posted in your WhatsApp groups, cancels each invoice in SFA
+              (Add Invoice Delivery Return) and reacts to the photo when it's done. Automatic runs only look at <b>today's</b> messages.</p>
+            <label class="ds-show"><input type="checkbox" id="bc-show"> Show the browser</label>
+            <button class="btn-outline" id="bc-stop" style="display:none;">Stop</button>
+            <button class="btn-outline bc-red" id="bc-find">Find requests by date&hellip;</button>
+            <button class="btn-primary" id="bc-run">Run now (today)</button>
+          </div>
+          <div id="bc-banner"></div>
+          <div class="tabs" id="bc-tabs">
+            <button class="tab active" data-tab="requests">Requests <em class="tab-count" id="bc-tc-req"></em></button>
+            <button class="tab" data-tab="setup">Setup</button>
+          </div>
+          <div class="tab-panel" id="bc-panel-requests">
+            <div id="bc-live"></div>
+            <div class="stat-cards bc-stats" id="bc-stats"></div>
+            <div class="card">
+              <div class="ds-card-head"><h3>Cancel requests</h3><span class="hint" id="bc-last"></span></div>
+              <div class="bc-scroll"><table class="report-table am-table bc-table"><thead><tr><th>Time</th><th>Group &middot; sender</th><th>Invoice no.</th>
+                <th>Territory</th><th>Amount</th><th>State</th><th></th></tr></thead><tbody id="bc-reqs"></tbody></table></div>
+            </div>
+            <div class="card">
+              <div class="ds-card-head"><h3>Tagged &mdash; not in SFA yet</h3><span class="hint">Looked for again on every run and cancelled once the rep syncs</span></div>
+              <div class="bc-scroll"><table class="report-table am-table bc-table"><thead><tr><th>Invoice no.</th><th>Territory</th><th>Asked on</th>
+                <th>Last checked</th><th>Replies</th><th></th></tr></thead><tbody id="bc-tags"></tbody></table></div>
+            </div>
+            <div class="card">
+              <h3>Recent runs</h3>
+              <table class="report-table am-table"><thead><tr><th>When</th><th>Started by</th><th>Result</th><th></th></tr></thead>
+                <tbody id="bc-runs"></tbody></table>
+            </div>
+          </div>
+          <div class="tab-panel" id="bc-panel-setup" style="display:none;">
+            <div class="bc-grid">
+              <div class="card">
+                <h3>1 &middot; WhatsApp groups to watch</h3>
+                <p class="hint">The automatic runs open these groups and look for invoice photos (only today's messages). Add as many groups as you need.</p>
+                <div class="bc-chips" id="bc-chats"></div>
+                <div class="form-row bc-add"><input id="bc-chat-in" list="bc-chat-list" placeholder="Type or pick a group name exactly as in WhatsApp"><datalist id="bc-chat-list"></datalist>
+                  <button class="btn-outline bc-red" id="bc-chat-add">Add group</button></div>
+                <p class="hint" id="bc-chat-hint"></p>
+              </div>
+              <div class="card">
+                <h3>2 &middot; People who also cancel invoices</h3>
+                <p class="hint">If one of them has reacted to a photo, Chimera treats that invoice as already cancelled and leaves it.
+                  Reactions from anyone else don't count. Your own reactions always count.</p>
+                <div class="bc-chips" id="bc-trusted"></div>
+                <div class="form-row bc-add"><input id="bc-tr-name" placeholder="Name as saved in WhatsApp"><input id="bc-tr-phone" placeholder="Phone (optional)">
+                  <button class="btn-outline bc-red" id="bc-tr-add">Add</button></div>
+              </div>
+              <div class="card">
+                <h3>3 &middot; Values to use in SFA</h3>
+                <p class="hint">Used on every <b>Add Invoice Delivery Return</b>. Read the lists from SFA once, then pick.</p>
+                <div class="form-row"><label>Return Type<input id="bc-rtype" list="bc-rtype-list"><datalist id="bc-rtype-list"></datalist></label></div>
+                <div class="form-row"><label>Reasons<input id="bc-reason" list="bc-reason-list"><datalist id="bc-reason-list"></datalist></label></div>
+                <div class="form-row" style="align-items:center;"><button class="btn-outline" id="bc-read-opts">Read the options from SFA</button><span class="hint" id="bc-opts-hint"></span></div>
+              </div>
+              <div class="card">
+                <h3>4 &middot; Reaction when it's cancelled</h3>
+                <p class="hint">Chimera reacts to the invoice photo with this emoji after SFA says &ldquo;Good job!&rdquo;.</p>
+                <div class="bc-emojis" id="bc-emojis" role="radiogroup" aria-label="Reaction emoji"></div>
+                <p class="hint">The first six are WhatsApp's quick reactions; the others are found through &ldquo;More reactions&rdquo;.</p>
+              </div>
+              <div class="card">
+                <h3>5 &middot; Reply when the invoice isn't in SFA yet</h3>
+                <p class="hint">Sent as a reply to the photo when SFA's invoice list doesn't have that number. The invoice is tagged and looked for again on every run.</p>
+                <div class="form-row"><label>Reply message<textarea id="bc-reply" rows="3"></textarea></label></div>
+                <label class="ds-switch"><input type="checkbox" id="bc-reply-once"> Reply only once per invoice</label>
+                <div class="form-row" style="align-items:center;margin-top:8px;">Keep checking tagged invoices for <input id="bc-tagdays" type="number" min="0" max="30" style="width:70px;"> day(s), then remind me</div>
+              </div>
+              <div class="card">
+                <h3>6 &middot; Words that mean &ldquo;cancel&rdquo;</h3>
+                <p class="hint">A message with one of these words is cancelled straight away. Anything else with an invoice photo (an odd spelling, no word at all)
+                  waits for your approval, with a screenshot of the chat.</p>
+                <div class="bc-chips" id="bc-words"></div>
+                <div class="form-row bc-add"><input id="bc-word-in" placeholder="Add a word"><button class="btn-outline bc-red" id="bc-word-add">Add</button></div>
+              </div>
+              <div class="card bc-wide">
+                <h3>7 &middot; How it runs</h3>
+                <div class="bc-two">
+                  <label class="ds-switch"><span class="switch2"><input type="checkbox" id="bc-dry"><span></span></span> <span><b>Dry run</b> &mdash; fill everything in SFA but don't press SAVE,
+                    and don't react or reply in WhatsApp. Switch off after testing on the test distributor.</span></label>
+                  <label class="ds-switch"><span class="switch2"><input type="checkbox" id="bc-amount"><span></span></span> <span><b>Check the amount</b> &mdash; the Net Amount in the photo must
+                    match SFA's, or Chimera asks you first.</span></label>
+                  <label class="ds-switch"><span class="switch2"><input type="checkbox" id="bc-locked"><span></span></span> <span><b>Skip locked territories</b> (Settings &rsaquo; Report Rules &rsaquo; Leave out of every report).</span></label>
+                  <div><b>Who reads the photos:</b> <span id="bc-reader"></span> <button class="link-btn" data-bc-goto="itinerary-update">change</button></div>
+                </div>
+                <div class="form-row" style="align-items:center;margin-top:10px;">Also look in SFA <input id="bc-lookback" type="number" min="0" max="30" style="width:70px;"> day(s) before the message's day
+                  <span class="hint">(0 = only the day the photo was posted)</span></div>
+                <div class="banner-info" style="margin-top:10px;"><b>Times</b> are set in <button class="link-btn" data-bc-goto="schedules">Schedules &rsaquo; Jobs</button>:
+                  <b>Bill Cancellation &ndash; automatic (today only)</b> and <b>Bill Cancellation &ndash; evening check (with you)</b>, which reminds you to run Find requests yourself.</div>
+                <details style="margin-top:10px;"><summary class="hint">SFA page addresses</summary>
+                  <div class="form-row" style="margin-top:8px;"><label>View Invoices<input id="bc-invoice_url"></label>
+                    <label>Invoice Return Notes<input id="bc-return_index_url"></label></div></details>
+                <div class="form-row" style="margin-top:12px;"><button class="btn-primary" id="bc-save">Save setup</button></div>
+                <div id="bc-smsg"></div>
+              </div>
+            </div>
           </div>
         </section>
         <section id="view-data-sync" class="view" style="display:none;">
@@ -1395,6 +1506,7 @@
   <script src="js/activity.js"></script>
   <script src="js/data_sync.js"></script>
   <script src="js/itinerary_update.js"></script>
+  <script src="js/bill_cancel.js"></script>
   <script src="js/running.js"></script>
   <script src="js/reminders.js"></script>
   <script src="js/rep_attendance.js"></script>

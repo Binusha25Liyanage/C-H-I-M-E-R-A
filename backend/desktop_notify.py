@@ -37,7 +37,8 @@ APP_NAME = "Chimera"
 KINDS = ("started", "approval", "finished", "failed")
 SOURCES = {"reports": "Daily reports", "loadings": "Distributor loadings", "itinerary": "Itineraries",
            "outlets": "Outlet updates", "attendance": "Rep attendance", "distributors": "Distributor list", "whatsapp": "WhatsApp",
-           "schedule": "Schedules", "chimera": "Chimera", "datasync": "Data Sync", "itupdate": "Itinerary update"}
+           "schedule": "Schedules", "chimera": "Chimera", "datasync": "Data Sync", "itupdate": "Itinerary update",
+           "billcancel": "Bill cancellation"}
 ICON_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend", "assets", "chimera-logo-round.png")
 DATA_DIR = os.path.join(os.path.expanduser("~"), "Chimera", "data")
 REQUEST_FILE = os.path.join(DATA_DIR, "open_request.json")
@@ -231,6 +232,9 @@ RUN_WORDS = {
     # source: (what it is, screen to open)
     "datasync": ("Data Sync", "data-sync"),
     "itupdate": ("Itinerary update", "itinerary-update"),
+    "billcancel": ("Bill cancellation", "bill-cancel"),
+    "billcancel:scan": ("Bill cancellation — finding requests", "bill-cancel"),
+    "billcancel:options": ("Reading SFA's return options", "bill-cancel-setup"),
     "reports": ("SFA reports", "automation"),
     "loadings:prepare": ("Reading loadings for approval", "loadings"),
     "loadings:confirm": ("Confirming loadings in SFA", "loadings"),
@@ -284,6 +288,9 @@ def _approval(source, snap, result):
                 result.update(needs_approval=True, approval_action="loadings-approve",
                               message=f"{len(pend)} loading(s) ready: " + ", ".join(p["distributor_name"] for p in pend[:4])
                                       + (" …" if len(pend) > 4 else "") + " — approve to confirm them in SFA.")
+        elif source == "billcancel" and result.get("needs_you") and snap.get("kind") in ("auto", "process"):
+            result.update(needs_approval=True, approval_action="bill-cancel",
+                          message=str(result.get("message") or "") + f" — {result['needs_you']} request(s) need you.")
         elif source == "outlets" and snap.get("kind") == "sequence":
             import sequence_store
             ready = [x for x in sequence_store.list_sheets(("ready",), limit=50) if (x.get("read_at") or "") >= since

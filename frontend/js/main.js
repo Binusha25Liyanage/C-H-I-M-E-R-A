@@ -19,6 +19,7 @@ const VIEW_META = {
   "rep-attendance": ["Attendance", "Rep Attendance"],
   "data-sync": ["Data", "Data Sync"],
   "itinerary-update": ["Automation", "Itinerary Update"],
+  "bill-cancel": ["Distribution", "Bill Cancellation"],
   "activity": ["Monitoring", "Activity Monitor"],
   "running": ["Monitoring", "Running now"],
   "outlet-master": ["Data", "Outlets & Territories"],
@@ -70,6 +71,7 @@ function switchView(view, tab) {
   if (view === "activity" && window.loadActivity) window.loadActivity();
   if (window.onDataSyncView) window.onDataSyncView(view === "data-sync");
   if (window.onItineraryUpdateView) window.onItineraryUpdateView(view === "itinerary-update");
+  if (window.onBillCancelView) window.onBillCancelView(view === "bill-cancel");
   if (window.onRunningView) window.onRunningView(view === "running");
   if (view === "rep-attendance" && window.loadRepAttendance) window.loadRepAttendance();
   if (view === "automation" && tab && window.selectAutomationTab) window.selectAutomationTab(tab);

@@ -1336,3 +1336,108 @@ html.is-scrolling { scrollbar-color: rgba(60, 60, 67, .45) transparent; }
 .iu-written { font-style: italic; color: #444; max-width: 220px; }
 .iu-results { margin: 0 0 8px 16px; padding: 0; } .iu-results li { margin-bottom: 4px; }
 @media (max-width: 1100px) { .iu-review { grid-template-columns: 1fr; } .iu-img { position: static; max-height: 40vh; } }
+.iu-readers { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.iu-readers label { display: flex; gap: 6px; align-items: baseline; font-size: 13px; }
+
+/* ---------- Bill Cancellation ---------- */
+.bc-red { color: var(--color-primary); border-color: var(--color-primary); }
+.bc-mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.5px; }
+.bc-scroll { overflow-x: auto; }
+.bc-table { min-width: 820px; }
+.bc-table td { vertical-align: top; }
+.bc-warn { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: var(--color-warn-bg); border: 1px solid #f1dcaa;
+  color: #6b4a00; border-radius: 8px; padding: 11px 14px; font-size: 13.5px; margin-bottom: 14px; line-height: 1.5; }
+.bc-warn > span { flex: 1 1 300px; }
+.btn-primary.bc-amber { background: #9a6a00; padding: 8px 14px; }
+.btn-primary.bc-amber:hover { background: #7d5600; }
+.bc-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.stat-card.bc-tile-warn { border-left-color: var(--color-warn-text); }
+.bc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.bc-grid .card { margin: 0; }
+.bc-grid .bc-wide { grid-column: 1 / -1; }
+.bc-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 28px; font-size: 13.5px; }
+@media (max-width: 1100px) { .bc-grid, .bc-two { grid-template-columns: 1fr; } .bc-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.bc-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.bc-chip { display: inline-flex; align-items: center; gap: 8px; background: #f1f2f5; border: 1px solid #e1e2e6; border-radius: 999px; padding: 5px 6px 5px 12px; font-size: 13px; }
+.bc-x { border: none; background: #e1e2e6; border-radius: 50%; width: 24px; height: 24px; font-size: 14px; line-height: 1; color: #3d3f44; }
+.bc-x:hover { background: var(--color-danger-bg); color: var(--color-primary); }
+.bc-add input { flex: 1 1 180px; }
+.bc-emojis { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+.bc-emo { width: 48px; height: 48px; border-radius: 10px; font-size: 24px; background: #fff; border: 1px solid #d6d7db; }
+.bc-emo.on { border: 2px solid var(--color-primary); background: var(--color-danger-bg); }
+.bc-kv { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 6px 12px; font-size: 13.5px; background: #f7f8fa; border-radius: 8px; padding: 12px 14px; margin: 0; }
+.bc-kv dt { color: var(--color-ash); } .bc-kv dd { margin: 0; }
+.bc-kv .ok { color: var(--color-success-text); font-weight: 600; }
+.bc-photo-wrap { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 18px; }
+.bc-photo-wrap img { max-width: 100%; max-height: 70vh; border-radius: 8px; }
+/* approval pop-up */
+.bc-approve { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
+.bc-shot { margin: 0; background: #0b141a; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.bc-shot img { max-width: 100%; max-height: 62vh; object-fit: contain; border-radius: 6px; }
+.bc-shot figcaption { color: #aebac1; }
+.bc-shot .link-btn { color: #53bdeb; }
+.bc-approve-side { display: flex; flex-direction: column; gap: 12px; }
+/* unreadable pop-up */
+.bc-unread { display: grid; grid-template-columns: 260px minmax(0, 1.6fr) minmax(0, 1fr); gap: 0; min-height: 560px; border: 1px solid #e6e6e8; border-radius: 10px; overflow: hidden; }
+.bc-unread-list { background: #f7f8fa; border-right: 1px solid #e6e6e8; padding: 12px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: 64vh; }
+.bc-item { display: flex; flex-direction: column; gap: 3px; text-align: left; border: 1px solid #e3e3e6; border-radius: 8px; padding: 10px 12px; background: #fff; font-size: 13px; }
+.bc-item.on { border: 2px solid var(--color-primary); }
+.bc-item-top { display: flex; justify-content: space-between; gap: 8px; }
+.bc-unread-img { background: #2b2b2e; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; overflow: hidden; }
+.bc-unread-img img { max-width: 100%; max-height: 52vh; transition: transform .15s; transform-origin: center; }
+.bc-img-tools { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.btn-dark { background: #3a3a3e; color: #fff; border: none; border-radius: 6px; padding: 8px 12px; font-weight: 600; font-size: 13px; min-height: 36px; }
+.btn-dark:hover { background: #4a4a4f; }
+.bc-unread-side { padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+.bc-guess { color: var(--color-primary); background: var(--color-danger-bg); border-radius: 6px; padding: 9px 11px; font-size: 14px; }
+@media (max-width: 1100px) { .bc-unread, .bc-approve, .bc-photo-wrap { grid-template-columns: 1fr; } }
+/* find pop-up */
+.bc-find-head { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; background: #f7f8fa; border: 1px solid #e6e6e8; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+.bc-find-head > label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 600; }
+.bc-scope { border: none; margin: 0; padding: 0; flex: 1 1 420px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.bc-scope legend { font-size: 12.5px; font-weight: 600; padding: 0; margin-bottom: 5px; }
+.bc-seg { display: inline-flex; border: 1px solid #cfcfd3; border-radius: 6px; overflow: hidden; align-self: flex-start; }
+.bc-seg label { padding: 7px 12px; background: #fff; cursor: pointer; font-weight: 600; }
+.bc-seg label.on { background: var(--color-primary); color: #fff; }
+.bc-seg input { margin: 0 6px 0 0; }
+.bc-pick { background: #fff; border: 1px solid #d6d7db; border-radius: 999px; padding: 4px 10px; cursor: pointer; }
+.bc-pick.on { background: var(--color-danger-bg); border-color: var(--color-primary); }
+.bc-find-body { display: flex; flex-wrap: wrap; gap: 0; border: 1px solid #e6e6e8; border-radius: 10px; overflow: hidden; min-height: 460px; }
+.bc-find-main { flex: 999 1 560px; min-width: 0; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
+.bc-sel td { background: #fff8f8; }
+.bc-thumb { width: 46px; height: 56px; border-radius: 4px; border: 1px solid #ddd; padding: 0; overflow: hidden; background: #e9e9ec; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; color: var(--color-ash); }
+.bc-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.bc-inline { width: 100%; min-width: 220px; border: 1px solid var(--color-primary) !important; }
+.bc-add-box { border: 1px dashed #cfcfd3; border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; }
+.bc-add-box .form-row { flex-wrap: wrap; }
+.bc-chat { flex: 1 1 360px; max-width: 440px; background: #0b141a; display: flex; flex-direction: column; }
+.bc-chat-head { background: #202c33; color: #e9edef; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.bc-chat-sub { font-size: 11.5px; color: #aebac1; }
+.bc-chat-head select { background: #2a3942; color: #e9edef; border-color: #2a3942; }
+.bc-chat-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 8px; max-height: 58vh; }
+.bc-bub { background: #202c33; color: #e9edef; border-radius: 8px; padding: 7px 9px; font-size: 12.5px; max-width: 280px; align-self: flex-start; }
+.bc-bub.out { background: #005c4b; align-self: flex-end; }
+.bc-bub.focus { outline: 2px solid #ff6b6b; outline-offset: 2px; }
+.bc-who { color: #f15c6d; font-size: 11.5px; font-weight: 600; }
+.bc-txt { white-space: pre-line; }
+.bc-meta { text-align: right; font-size: 10px; color: #8696a0; display: flex; justify-content: flex-end; gap: 6px; }
+.bc-chat-img { background: #fff; color: #333; border: none; border-radius: 5px; padding: 14px 10px; width: 220px; text-align: left; font-size: 12px; margin: 3px 0; }
+.bc-dim { color: #8696a0; font-size: 12px; }
+.bc-typed { background: #eceef2; }
+#bc-lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.8); z-index: 2000; display: none; align-items: center; justify-content: center; padding: 24px; }
+.bc-lb-inner { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 92vw; max-height: 92vh; }
+.bc-lb-inner img { max-width: 92vw; max-height: 84vh; border-radius: 6px; background: #fff; }
+.bc-grid .form-row label, .bc-approve-side .form-row label, .bc-unread-side .form-row label { flex: 1; display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 600; }
+.bc-grid input:not([type=checkbox]):not([type=radio]), .bc-grid textarea, .bc-approve-side input:not([type=checkbox]), .bc-unread-side input:not([type=checkbox]),
+.bc-find-head input:not([type=checkbox]):not([type=radio]), .bc-add-box input, .bc-add-box select, .bc-inline {
+  border: 1px solid #cfcfd3; border-radius: 6px; padding: 8px 10px; font: 14px "Segoe UI", system-ui, sans-serif; min-height: 38px; box-sizing: border-box; background: #fff; width: 100%; }
+.bc-grid textarea { resize: vertical; line-height: 1.5; min-height: 76px; }
+.bc-grid input[type=number] { width: 76px !important; margin: 0 6px; }
+.bc-grid .form-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
+.bc-add input { flex: 1 1 180px; width: auto !important; }
+.bc-mono.bc-inline, .bc-approve-side input.bc-mono, .bc-unread-side input.bc-mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+.bc-find-head > label input { width: 160px; }
+.bc-add-box .form-row { display: flex; gap: 8px; }
+.bc-add-box .form-row > * { flex: 1 1 160px; width: auto; }
+.bc-add-box .form-row > button { flex: 0 0 auto; }
+.bc-grid .form-row input[type=number] { flex: 0 0 76px !important; max-width: 76px; min-width: 0 !important; }
