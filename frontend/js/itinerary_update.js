@@ -34,7 +34,8 @@ async function loadItineraryUpdate() {
 
 function renderIuBanner() {
   const d = IU.data, el = document.getElementById("iu-banner"), out = [];
-  if (!d.key.set) out.push(`<div class="problem-box">Add your <b>Claude API key</b> in Settings below — it reads handwritten and scanned
+  const rname = d.settings.reader === "gemini" ? "Gemini" : "Claude";
+  if (!d.key.set) out.push(`<div class="problem-box">Add your <b>${rname} API key</b> in Settings below — it reads handwritten and scanned
     planner sheets. (Excel planners made from Chimera's template don't need it.)</div>`);
   if (!d.routes.routes) out.push(`<div class="problem-box">Chimera has no SFA route list yet, so sheets can't be matched to routes.
     Run <b>Data Sync › Routes</b> first. <button class="link-btn" data-goto-ds="1">Open Data Sync</button></div>`);
@@ -52,7 +53,7 @@ function renderIuPlans() {
     const who = [p.territory || `<span class="error">${esc(p.written_territory || "territory?")}</span>`, p.rep, p.distributor].filter(Boolean);
     return `<tr>
       <td><b>${esc(p.file_name)}</b>${p.page > 1 ? ` <span class="hint">sheet ${p.page}</span>` : ""}
-        <div class="hint">${esc((p.received_at || "").replace("T", " ").slice(0, 16))} · ${p.reader === "claude" ? "read by Claude" : "Excel"}</div></td>
+        <div class="hint">${esc((p.received_at || "").replace("T", " ").slice(0, 16))} · ${p.reader === "claude" ? "read by Claude" : p.reader === "gemini" ? "read by Gemini" : "Excel"}</div></td>
       <td>${esc(p.month_name)} ${p.year || ""}</td>
       <td>${who.map(x => typeof x === "string" && !x.startsWith("<") ? esc(x) : x).join("<br>")}</td>
       <td>${s.routes || 0} routes · ${s.holidays || 0} H · ${s.poya || 0} PD${s.check ? `<div class="hint ds-err">${s.check} to check</div>` : ""}${w ? `<div class="hint ds-err">${w} note(s)</div>` : ""}</td>
@@ -101,8 +102,21 @@ function renderIuSettings() {
   document.getElementById("iu-approve").checked = !!s.approve;
   document.getElementById("iu-model").value = s.model || "";
   ["template_url", "template_create_url", "create_url", "approval_url"].forEach(x => { document.getElementById("iu-" + x).value = s[x] || ""; });
+  const ks = IU.data.keys || {};
+  const kc = ks.claude || {}, kg = ks.gemini || {};
   document.getElementById("iu-key").value = "";
-  document.getElementById("iu-key").placeholder = k.set ? `Saved (…${k.ends}) — paste a new key to replace it` : "sk-ant-…";
+  document.getElementById("iu-key").placeholder = kc.set ? `Saved (…${kc.ends}) — paste a new key to replace it` : "sk-ant-…";
+  document.getElementById("iu-gkey").value = "";
+  document.getElementById("iu-gkey").placeholder = kg.set ? `Saved (…${kg.ends}) — paste a new key to replace it` : "AIza…";
+  document.getElementById("iu-gmodel").value = s.gemini_model || "";
+  document.querySelectorAll("input[name=iu-reader]").forEach(r => { r.checked = r.value === (s.reader || "claude"); });
+  iuReaderRows();
+}
+
+function iuReaderRows() {
+  const r = (document.querySelector("input[name=iu-reader]:checked") || {}).value || "claude";
+  document.getElementById("iu-claude-row").style.opacity = r === "claude" ? "1" : ".55";
+  document.getElementById("iu-gemini-row").style.opacity = r === "gemini" ? "1" : ".55";
 }
 
 // ---- Month template ----
@@ -279,14 +293,18 @@ async function iuStart(ids) {
     const r = await API().save_planner_template(IU.tm.year, IU.tm.month, "");
     if (r.ok) document.getElementById("iu-smsg").innerHTML = `<p class="hint">${esc(r.message)}</p>`;
   };
+  document.querySelectorAll("input[name=iu-reader]").forEach(r => r.addEventListener("change", iuReaderRows));
   document.getElementById("iu-ssave").onclick = async () => {
     const vals = { dry_run: document.getElementById("iu-dry").checked, approve: document.getElementById("iu-approve").checked,
-                   model: document.getElementById("iu-model").value };
+                   model: document.getElementById("iu-model").value, gemini_model: document.getElementById("iu-gmodel").value,
+                   reader: (document.querySelector("input[name=iu-reader]:checked") || {}).value || "claude" };
     ["template_url", "template_create_url", "create_url", "approval_url"].forEach(x => { vals[x] = document.getElementById("iu-" + x).value; });
     const r = await API().save_itinerary_settings(vals);
     let msg = r.ok ? "Saved." : r.message;
-    const key = document.getElementById("iu-key").value.trim();
-    if (r.ok && key) { const k = await API().save_claude_key(key); msg = k.ok ? "Saved — API key stored on this PC only." : k.message; }
+    for (const [id, prov] of [["iu-key", "claude"], ["iu-gkey", "gemini"]]) {
+      const key = document.getElementById(id).value.trim();
+      if (r.ok && key) { const k = await API().save_claude_key(key, prov); msg = k.ok ? "Saved — API key stored on this PC only." : k.message; if (!k.ok) break; }
+    }
     document.getElementById("iu-smsg").innerHTML = `<p class="${r.ok ? "hint" : "error"}">${esc(msg)}</p>`;
     IU.settingsDrawn = false; loadItineraryUpdate();
   };

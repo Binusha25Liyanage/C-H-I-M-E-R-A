@@ -57,12 +57,51 @@ class Cancelled(Exception):
     pass
 
 
+# What Bill Cancellation uses from Chimera's other files. If one of those files is from an older update, the screen says
+# which file to replace (instead of failing on the first missing piece).
+NEEDS = {
+    "itinerary_planner.py": ("itinerary_planner", ["READERS", "DEFAULT_MODEL", "ReadError", "_ask_claude", "_ask_gemini",
+                                                    "_image_block", "api_key", "key_info", "known_territories", "similarity"]),
+    "whatsapp_sender.py": ("whatsapp_sender", ["PROFILE_WAIT_SECONDS", "WA", "WAError", "_click", "_dump_page", "_first",
+                                                "_open_chat", "_reset_screen", "_send_text", "_session", "force_stop",
+                                                "linked_status", "SEL_PENDING_LIST"]),
+    "sfa_automation.py": ("sfa_automation", ["LiveState", "OPTION_SEL", "PANEL_SEL", "StepError", "_close_panel",
+                                              "_ensure_logged_in", "_find_button", "_find_field", "_launch", "_login",
+                                              "_open_panel", "_settle", "fill_filter", "goto"]),
+    "loading_create.py": ("loading_create", ["_dialog", "_dismiss"]),
+    "sequence_store.py": ("sequence_store", ["squash"]),
+    "sfa_store.py": ("sfa_store", ["excluded_territories", "is_excluded"]),
+    "automation_store.py": ("automation_store", ["acquire_lock", "release_lock", "lock_holder", "get_automation_settings"]),
+    "lanes.py": ("lanes", ["busy_message"]),
+    "desktop_notify.py": ("desktop_notify", ["event"]),
+    "browser_timeouts.py": ("browser_timeouts", ["set_logger"]),
+}
+
+
+def self_check():
+    """-> list of 'backend\\file.py (missing: a, b)' for every file that's older than this update."""
+    import importlib
+    out = []
+    for fname, (mod, names) in NEEDS.items():
+        try:
+            m = importlib.import_module(mod)
+        except Exception as e:
+            out.append(f"backend\\{fname} (can't be loaded: {type(e).__name__}: {e})")
+            continue
+        miss = [n for n in names if not hasattr(m, n)]
+        if mod == "automation_store" and "sales" not in getattr(m, "LANES", ()):
+            miss.append("the 'sales' lane")
+        if miss:
+            out.append(f"backend\\{fname} (missing: {', '.join(miss)})")
+    return out
+
+
 def settings():
     s = AS.get_automation_settings()
     b = BS.settings()
     return {**b, "timeout_ms": int(s.get("page_timeout_seconds") or 60) * 1000,
             "headless": s.get("headless", "1") == "1", "wa_headless": s.get("wa_show_browser") != "1",
-            "reader": s.get("ip_reader") if s.get("ip_reader") in IP.READERS else "claude",
+            "reader": s.get("ip_reader") if s.get("ip_reader") in getattr(IP, "READERS", {"claude": 1}) else "claude",
             "model": s.get("ip_model") or IP.DEFAULT_MODEL, "gemini_model": s.get("ip_gemini_model", ""),
             "auto": s.get("auto_bill_cancel", "1") == "1", "paused": s.get("paused") == "1"}
 

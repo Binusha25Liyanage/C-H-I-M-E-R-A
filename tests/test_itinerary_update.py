@@ -174,6 +174,75 @@ class ReadingTest(unittest.TestCase):
             IP.save_key("")
 
 
+class GeminiReaderTest(unittest.TestCase):
+    """Gemini, with Google's answers simulated (no network): picks the newest Flash model, moves on when a model
+    isn't in the key's free tier, keeps both keys side by side."""
+
+    @classmethod
+    def setUpClass(cls):
+        setup_db()
+
+    def setUp(self):
+        fresh()
+        IP._GEMINI_CACHE.update(key="", models=[], at=0.0)
+
+    @staticmethod
+    def _http_error(code, message):
+        import io
+        import urllib.error
+        body = json.dumps({"error": {"code": code, "message": message, "status": "RESOURCE_EXHAUSTED"}}).encode()
+        return urllib.error.HTTPError("https://x", code, message, {}, io.BytesIO(body))
+
+    def test_keys_side_by_side(self):
+        try:
+            self.assertTrue(IP.save_key("sk-ant-claude-key", "claude")[0])
+            self.assertTrue(IP.save_key("AIzaSyTestKeyForGeminiOnly-1234567890", "gemini")[0])
+            self.assertEqual(IP.api_key("claude"), "sk-ant-claude-key")
+            self.assertTrue(IP.api_key("gemini").startswith("AIza"))
+            self.assertFalse(IP.save_key("short", "gemini")[0])
+        finally:
+            IP.save_key("", "claude")
+            IP.save_key("", "gemini")
+
+    def test_reads_with_the_next_free_model(self):
+        img = os.path.join(_TMP_HOME, "gsheet.png")
+        from PIL import Image
+        Image.new("RGB", (60, 80), (255, 255, 255)).save(img)
+        models = {"models": [
+            {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.7-flash", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.8-flash-tts", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.1-pro", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/text-embedding-9", "supportedGenerationMethods": ["embedContent"]}]}
+        reading = {"planners": [{"year": 2027, "month": 5, "territory": TERR, "days": [{"day": 3, "route": "Old Market Junction"}]}]}
+        calls = []
+
+        def fake(method, path, key, body=None, timeout=240):
+            calls.append(path)
+            if method == "GET":
+                return models
+            if path.startswith("models/gemini-3.8-flash:"):
+                raise self._http_error(429, "Quota exceeded for metric: generate_content_free_tier_requests, limit: 0")
+            self.assertEqual(body["contents"][0]["parts"][0]["inline_data"]["mime_type"], "image/jpeg")
+            return {"candidates": [{"content": {"parts": [{"text": json.dumps(reading)}]}}]}
+
+        self.assertFalse(IP.add_files([img], reader="gemini")[0]["ok"])               # no Gemini key yet
+        IP.save_key("AIzaSyTestKeyForGeminiOnly-1234567890", "gemini")
+        try:
+            with mock.patch.object(IP, "_gemini_call", side_effect=fake):
+                self.assertEqual(IP.gemini_models("AIzaSyTestKeyForGeminiOnly-1234567890"),
+                                 ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite"])
+                res = IP.add_files([img], reader="gemini")
+            self.assertTrue(res[0]["ok"], res)
+            self.assertIn("models/gemini-3.7-flash:generateContent", calls)          # 3.8 isn't free: next one
+            p = IP.get_plan(res[0]["plan_ids"][0])
+            self.assertEqual((p["reader"], p["month"]), ("gemini", 5))
+            self.assertEqual(next(d for d in p["days"] if d["day"] == 3)["route_code"], "TR003")
+        finally:
+            IP.save_key("", "gemini")
+
+
 @unittest.skipUnless(HAVE_PW, "Playwright not installed")
 class SfaBrowserTest(unittest.TestCase):
     @classmethod

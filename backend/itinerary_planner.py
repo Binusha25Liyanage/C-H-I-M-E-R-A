@@ -15,8 +15,9 @@ itinerary_update.py).
               handwriting that sits over a row line often ends up one row off.
   Review      nothing goes to SFA until you have checked the sheet and approved it.
 
-The sheet image is sent to the Claude API only (api.anthropic.com) with your API key, which is kept in
-~/Chimera/config/claude_api.json — never in the project folder.
+The sheet image is sent only to the reader you choose — the Claude API (api.anthropic.com) or the Gemini API
+(generativelanguage.googleapis.com) — with your API key. Keys are kept in ~/Chimera/config/claude_api.json, never in
+the project folder. Gemini's free tier lets Google use what you send to improve its products; the paid tier doesn't.
 """
 
 import base64
@@ -44,6 +45,9 @@ FILE_DIR = os.path.join(os.path.expanduser("~"), "Chimera", "data", "planners")
 KEY_PATH = os.path.join(os.path.expanduser("~"), "Chimera", "config", "claude_api.json")
 API_URL = "https://api.anthropic.com/v1/messages"
 DEFAULT_MODEL = "claude-sonnet-5-5"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta"
+READERS = {"claude": "Claude", "gemini": "Gemini"}
+_KEY_FIELD = {"claude": "api_key", "gemini": "gemini_key"}
 IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
 EXCEL_TYPES = (".xlsx", ".xlsm")
 MATCH_SURE, MATCH_CLOSE = 0.86, 0.6
@@ -135,27 +139,37 @@ def init_schema():
 # ---------------------------------------------------------------------------
 # Claude API key (kept outside the project folder)
 # ---------------------------------------------------------------------------
-def api_key():
+def _keys():
     try:
         with open(KEY_PATH, encoding="utf-8") as f:
-            return (json.load(f).get("api_key") or "").strip()
+            return json.load(f) or {}
     except (OSError, ValueError):
-        return ""
+        return {}
 
 
-def key_info():
-    k = api_key()
+def api_key(provider="claude"):
+    return str(_keys().get(_KEY_FIELD.get(provider, "api_key")) or "").strip()
+
+
+def key_info(provider="claude"):
+    k = api_key(provider)
     return {"set": bool(k), "ends": k[-4:] if k else ""}
 
 
-def save_key(key):
+def save_key(key, provider="claude"):
     key = (key or "").strip()
-    if key and not key.startswith("sk-"):
+    if provider not in READERS:
+        return False, "Unknown reader."
+    if key and provider == "claude" and not key.startswith("sk-"):
         return False, "That doesn't look like a Claude API key (they start with sk-)."
+    if key and provider == "gemini" and (len(key) < 30 or " " in key):
+        return False, "That doesn't look like a Gemini API key (copy it from Google AI Studio › Get API key)."
+    keys = _keys()
+    keys[_KEY_FIELD[provider]] = key
     os.makedirs(os.path.dirname(KEY_PATH), exist_ok=True)
     with open(KEY_PATH, "w", encoding="utf-8") as f:
-        json.dump({"api_key": key}, f)
-    return True, "API key saved." if key else "API key removed."
+        json.dump(keys, f)
+    return True, f"{READERS[provider]} API key saved." if key else f"{READERS[provider]} API key removed."
 
 
 # ---------------------------------------------------------------------------
@@ -552,11 +566,134 @@ def parse_reply(text):
 
 
 def read_with_claude(path, model=None):
-    key = api_key()
+    key = api_key("claude")
     if not key:
         raise ReadError("Add your Claude API key first (Itinerary Update › Settings) — it reads handwritten sheets.")
     text = _ask_claude(_image_block(path), _prompt(_route_text()), model or DEFAULT_MODEL, key)
     return parse_reply(text)
+
+
+# ---- Gemini (Google AI Studio key; free tier available) ----
+_GEMINI_CACHE = {"key": "", "models": [], "at": 0.0}
+
+
+def _gemini_call(method, path, key, body=None, timeout=240):
+    req = urllib.request.Request(f"{GEMINI_URL}/{path}", method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"x-goog-api-key": key, "content-type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode() or "{}")
+
+
+def _gemini_error(e):
+    """-> (code, status, message, retry seconds) from a Gemini HTTPError."""
+    try:
+        err = json.loads(e.read().decode()).get("error", {})
+    except Exception:
+        err = {}
+    retry = 0
+    for d in err.get("details") or []:
+        m = re.match(r"^(\d+(?:\.\d+)?)s$", str(d.get("retryDelay") or ""))
+        if m:
+            retry = float(m[1])
+    return e.code, str(err.get("status") or ""), str(err.get("message") or f"HTTP {e.code}"), retry
+
+
+def gemini_models(key):
+    """Flash models this key can use, newest first (Google renames them often, so Chimera looks them up)."""
+    import time as _t
+    if _GEMINI_CACHE["key"] == key and _GEMINI_CACHE["models"] and _t.time() - _GEMINI_CACHE["at"] < 3600:
+        return _GEMINI_CACHE["models"]
+    try:
+        data = _gemini_call("GET", "models?pageSize=200", key, timeout=30)
+    except urllib.error.HTTPError as e:
+        code, _st, msg, _r = _gemini_error(e)
+        if code in (400, 401, 403):
+            raise ReadError(f"Google refused the Gemini API key ({msg}). Check it in Itinerary Update › Settings.")
+        raise ReadError(f"Couldn't list the Gemini models ({msg}).")
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise ReadError(f"Couldn't reach the Gemini API ({getattr(e, 'reason', e)}). Check the internet and try again.")
+    names = []
+    for m in data.get("models") or []:
+        n = str(m.get("name") or "").split("/")[-1]
+        if "generateContent" not in (m.get("supportedGenerationMethods") or []):
+            continue
+        if not re.match(r"^gemini-\d+(\.\d+)?-flash(-lite)?$", n):       # plain Flash / Flash-Lite, no preview/tts/live
+            continue
+        names.append(n)
+
+    def rank(n):
+        v = re.match(r"^gemini-(\d+(?:\.\d+)?)", n)
+        return (0 if n.endswith("-lite") else 1, float(v[1]) if v else 0)
+    names.sort(key=rank, reverse=True)
+    _GEMINI_CACHE.update(key=key, models=names, at=_t.time())
+    return names
+
+
+def _ask_gemini(block, prompt, model, key):
+    """-> (reply text, model used). model '' = the newest Flash model this key may use."""
+    import time as _t
+    src = block["source"]
+    body = {"contents": [{"role": "user", "parts": [{"inline_data": {"mime_type": src["media_type"], "data": src["data"]}},
+                                                    {"text": prompt}]}],
+            "generationConfig": {"temperature": 0, "responseMimeType": "application/json"}}
+    candidates = [model] if model else (gemini_models(key) or ["gemini-3.5-flash"])
+    last = ""
+    for name in candidates[:6]:
+        for attempt in (1, 2, 3):
+            try:
+                data = _gemini_call("POST", f"models/{name}:generateContent", key, body)
+                cand = (data.get("candidates") or [{}])[0]
+                text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts") or [])
+                if not text:
+                    why = cand.get("finishReason") or (data.get("promptFeedback") or {}).get("blockReason") or "empty"
+                    raise ReadError(f"Gemini returned no answer for this sheet ({why}).")
+                return text, name
+            except urllib.error.HTTPError as e:
+                code, status, msg, retry = _gemini_error(e)
+                last = f"{name}: {msg}"
+                if code in (401, 403) or "API_KEY" in msg.upper() or "API key not valid" in msg:
+                    raise ReadError(f"Google refused the Gemini API key ({msg}). Check it in Itinerary Update › Settings.")
+                if code == 404:
+                    if model:
+                        raise ReadError(f"Gemini doesn't know the model '{model}' — clear the Gemini model box in "
+                                        "Settings so Chimera picks one itself.")
+                    break                                               # try the next model
+                if code == 429 and re.search(r"limit:\s*0\b|free.?tier.*not|not available", msg, re.I):
+                    break                                               # not in this key's free tier: next model
+                if code == 429 and attempt < 3:
+                    _t.sleep(min(max(retry, 15), 65))                   # free tier: a few requests a minute
+                    continue
+                if code == 400:
+                    raise ReadError(f"Gemini couldn't take this file: {msg}")
+                if code in (500, 503) and attempt < 3:
+                    _t.sleep(5 * attempt)
+                    continue
+                break
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                last = str(getattr(e, "reason", e))
+                if attempt < 3:
+                    _t.sleep(4 * attempt)
+                    continue
+                raise ReadError(f"Couldn't reach the Gemini API ({last}). Check the internet and try again.")
+        if model:
+            break
+    raise ReadError(f"Gemini couldn't read the sheet ({last or 'no model available for this key'}). If it says the "
+                    "quota is used up, wait a minute (the free tier allows a few sheets a minute) and add it again.")
+
+
+def read_with_gemini(path, model=None):
+    key = api_key("gemini")
+    if not key:
+        raise ReadError("Add your Gemini API key first (Itinerary Update › Settings) — it reads handwritten sheets.")
+    text, _used = _ask_gemini(_image_block(path), _prompt(_route_text()), (model or "").strip(), key)
+    return parse_reply(text)
+
+
+def read_sheet(path, reader="claude", model=None):
+    if reader == "gemini":
+        return read_with_gemini(path, model)
+    return read_with_claude(path, model)
 
 
 def file_hash(path):
@@ -567,7 +704,7 @@ def file_hash(path):
     return h.hexdigest()
 
 
-def add_files(paths, source="upload", model=None):
+def add_files(paths, source="upload", model=None, reader="claude"):
     """Reads planner files into plans waiting for review. -> [{file, ok, message, plan_ids}]."""
     results = []
     os.makedirs(FILE_DIR, exist_ok=True)
@@ -586,12 +723,12 @@ def add_files(paths, source="upload", model=None):
             shutil.copy2(p, keep)
             ext = os.path.splitext(p)[1].lower()
             if ext in EXCEL_TYPES:
-                readings, reader = read_excel(keep), "excel"
+                readings, how = read_excel(keep), "excel"
             elif ext == ".xls":
                 raise ReadError("Old .xls files can't be read — save it as .xlsx in Excel first.")
             else:
-                readings, reader = read_with_claude(keep, model), "claude"
-            ids = [build_plan(r, name, keep, source, h, i + 1, reader) for i, r in enumerate(readings)]
+                readings, how = read_sheet(keep, reader, model), reader
+            ids = [build_plan(r, name, keep, source, h, i + 1, how) for i, r in enumerate(readings)]
             results.append({"file": name, "ok": True, "plan_ids": ids,
                             "message": f"Read {len(ids)} sheet(s) — check {'it' if len(ids) == 1 else 'them'} and approve."})
         except ReadError as e:

@@ -1075,6 +1075,12 @@ class Api:
 
     def get_bill_cancel(self):
         try:
+            import bill_cancel as BC
+            old = BC.self_check()
+            if old:
+                return {"ok": False, "version": BC.BC_VERSION, "old_files": old,
+                        "message": "these files in your Chimera folder are older than the Bill Cancellation update — replace "
+                                   "them with the ones from the latest update: " + "; ".join(old)}
             return self._get_bill_cancel()
         except Exception as e:                      # shown on the screen instead of a blank Setup
             import traceback
