@@ -50,6 +50,7 @@ DEFAULTS = {
     "reply_text": "Please Sync your Device. The invoice isn't synced to the SFA yet",
     "reply_once": True,
     "tag_days": 3,                      # keep checking tagged invoices this many days, then remind
+    "every_photo": True,                 # every invoice photo in the groups is a cancel request (no cancel word needed)
     "cancel_words": ["cancel", "cancal", "cansel", "cancle", "කැන්සල්"],
     "dry_run": True,
     "check_amount": True,
@@ -186,7 +187,7 @@ def save_settings(values):
                 if name or phone:
                     out.append({"name": name, "phone": phone})
             v = out[:40]
-        elif k in ("dry_run", "check_amount", "skip_locked", "reply_once"):
+        elif k in ("dry_run", "check_amount", "skip_locked", "reply_once", "every_photo"):
             v = v in (True, 1, "1", "true", "on", "yes")
         elif k in ("tag_days", "look_back_days"):
             try:

@@ -20,7 +20,7 @@ const bcShow = () => document.getElementById("bc-show").checked;
 const BC_DEFAULT_URLS = { invoice_url: "https://lakmee.salespro.lk/it/invoice",
                           return_index_url: "https://lakmee.salespro.lk/it/Invoice_Delivery_Return/index" };
 
-const BC_VERSION = "2026-12-25c";            // must match bill_cancel.BC_VERSION (screen and Python from the same update)
+const BC_VERSION = "2026-12-28a";            // must match bill_cancel.BC_VERSION (screen and Python from the same update)
 const BC_NEEDS = ["get_bill_cancel", "save_bill_cancel_settings", "start_bill_cancel", "stop_bill_cancel", "get_bill_cancel_day",
   "get_bill_cancel_request", "decide_bill_cancel", "add_bill_cancel_invoice", "untag_bill_cancel", "get_bill_cancel_run_log",
   "get_bill_cancel_message_image", "whatsapp_load_chats", "get_whatsapp_chat_list", "get_whatsapp_live"];
@@ -106,12 +106,14 @@ function renderBcBanner() {
     out.push(`<div class="bc-warn"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.5"/></svg>
       <span><b>${c.needs_you} request${c.needs_you > 1 ? "s" : ""} need you:</b> ${[ap ? `${ap} to approve` : "", un ? `${un} number${un > 1 ? "s" : ""} Chimera couldn't read` : ""].filter(Boolean).join(", ")}.
       ${c.not_in_sfa ? ` ${c.not_in_sfa} invoice(s) aren't in SFA yet (rep asked to sync).` : ""}</span>
+      ${un ? `<button class="btn-outline" id="bc-review-wa" title="WhatsApp goes to each unclear photo in turn; type its number in Chimera's box there">Check them in WhatsApp</button>` : ""}
       <button class="btn-primary bc-amber" id="bc-review">Review now</button></div>`);
   }
   if (s.dry_run) out.push(`<div class="banner-info" style="margin-bottom:12px;"><b>Dry run is on</b> — Chimera fills the delivery return in SFA but doesn't press SAVE,
       and doesn't react or reply in WhatsApp. Test on the test distributor, then switch it off in Setup.</div>`);
   document.getElementById("bc-banner").innerHTML = out.join("");
   const rv = document.getElementById("bc-review"); if (rv) rv.onclick = bcReviewNext;
+  const rw = document.getElementById("bc-review-wa"); if (rw) rw.onclick = () => bcReviewInWa(null);
   const last = (d.runs || []).find(x => x.mode === "auto");
   document.getElementById("bc-last").textContent = last ? `Last automatic run ${bcWhen(last.started_at)} · ${d.auto ? "schedule on" : "schedule switched off"}` : "";
 }
@@ -218,6 +220,9 @@ function renderBcSetup() {
     : "No chats loaded yet — press “Load my chats” once, then pick from the list.";
   document.getElementById("bc-trusted").innerHTML = s.trusted.map((t, i) => chip(t.name + (t.phone ? ` · ${t.phone}` : ""), "trusted", i)).join("") || '<span class="hint">Nobody yet.</span>';
   document.getElementById("bc-words").innerHTML = s.cancel_words.map((w, i) => chip(w, "cancel_words", i)).join("");
+  const ev = document.getElementById("bc-every"); ev.checked = s.every_photo !== false;
+  document.getElementById("bc-words-hint").style.opacity = ev.checked ? ".6" : "1";
+  ev.onchange = () => { s.every_photo = ev.checked; document.getElementById("bc-words-hint").style.opacity = ev.checked ? ".6" : "1"; };
   const pickBox = (id, opts, val) => {
     if (!opts || !opts.length) return `<input id="${id}" value="${esc(val)}" placeholder="exactly as SFA shows it">`;
     const all = opts.includes(val) || !val ? opts : [val, ...opts];
@@ -247,11 +252,11 @@ async function bcSaveSetup() {
   Object.assign(s, { return_type: document.getElementById("bc-rtype").value, reason: document.getElementById("bc-reason").value,
     reply_text: document.getElementById("bc-reply").value, reply_once: document.getElementById("bc-reply-once").checked,
     tag_days: document.getElementById("bc-tagdays").value, look_back_days: document.getElementById("bc-lookback").value,
-    dry_run: document.getElementById("bc-dry").checked, check_amount: document.getElementById("bc-amount").checked,
+    every_photo: document.getElementById("bc-every").checked, dry_run: document.getElementById("bc-dry").checked, check_amount: document.getElementById("bc-amount").checked,
     skip_locked: document.getElementById("bc-locked").checked, invoice_url: document.getElementById("bc-invoice_url").value,
     return_index_url: document.getElementById("bc-return_index_url").value });
   const vals = {}; ["chats", "trusted", "cancel_words", "return_type", "reason", "emoji", "reply_text", "reply_once", "tag_days",
-    "look_back_days", "dry_run", "check_amount", "skip_locked", "invoice_url", "return_index_url"].forEach(k => vals[k] = s[k]);
+    "look_back_days", "every_photo", "dry_run", "check_amount", "skip_locked", "invoice_url", "return_index_url"].forEach(k => vals[k] = s[k]);
   const r = await API().save_bill_cancel_settings(vals);
   document.getElementById("bc-smsg").innerHTML = `<p class="${r.ok ? "hint" : "error"}">${esc(r.ok ? "Setup saved." : r.message)}</p>`;
   if (r.ok) { BC.setup = JSON.parse(JSON.stringify(r.settings)); BC.setupDrawn = true; renderBcSetup(); loadBillCancel(); }
@@ -283,6 +288,17 @@ async function bcLog(id) {
 }
 
 // ------------------------------------------------------------------------------------------------ Approval pop-up
+async function bcReviewInWa(ids) {
+  if (!bcReady()) return;
+  const r = await API().start_bill_cancel("review", ids && ids.length ? ids : null, null, null, true);
+  if (!r.ok) { openModal({ title: "Couldn't start", body: `<p>${esc(r.message)}</p>`, footer: `<button class="btn-primary" onclick="closeModal()">OK</button>` }); return; }
+  openModal({ title: "Check the photos in WhatsApp", body: `<p>WhatsApp is opening. It goes to each unclear photo in turn — the right group, the message
+      outlined in red and the photo opened.</p><p>Type the number in <b>Chimera's box</b> (top right of WhatsApp), press <b>Next ›</b> (or Enter) for the next photo,
+      and <b>Done</b> when you've finished. The numbers then appear here, ready to cancel.</p>`,
+    footer: `<button class="btn-outline" onclick="API().stop_bill_cancel();closeModal();">Close WhatsApp</button><button class="btn-primary" onclick="closeModal()">OK</button>` });
+  setTimeout(loadBillCancel, 500);
+}
+
 function bcReviewNext() {
   const rs = BC.data.requests;
   const a = rs.find(r => r.status === "approval");
@@ -368,12 +384,14 @@ async function bcUnreadDraw() {
         <div id="bcu-msg"></div>
       </div></div>`,
     footer: `<span class="hint" style="margin-right:auto;">${typedN} of ${U.ids.length} done</span><button class="btn-outline" onclick="closeModal()">Later</button>
+      <button class="btn-outline" id="bcu-wa" title="WhatsApp goes to each of these photos in turn">Check them in WhatsApp</button>
       <button class="btn-primary" id="bcu-save">Save and cancel the typed invoices</button>` });
   const keep = () => { U.typed[U.cur] = document.getElementById("bcu-inv").value; U.skip[U.cur] = document.getElementById("bcu-skip").checked;
     (U.cache[U.cur].request).territory_text = document.getElementById("bcu-terr").value; };
   const go = (d) => { keep(); const i = U.ids.indexOf(U.cur); U.cur = U.ids[(i + d + U.ids.length) % U.ids.length]; U.rot = 0; U.zoom = 1; bcUnreadDraw(); };
   document.querySelectorAll("[data-bcu-pick]").forEach(b => b.onclick = () => { keep(); U.cur = Number(b.dataset.bcuPick); U.rot = 0; U.zoom = 1; bcUnreadDraw(); });
   document.getElementById("bcu-prev").onclick = () => go(-1);
+  document.getElementById("bcu-wa").onclick = () => { const ids = U.ids.filter((x, i) => !U.skip[x]); closeModal(); bcReviewInWa(ids); };
   document.getElementById("bcu-next").onclick = () => go(1);
   const img = () => document.getElementById("bcu-img");
   const tf = () => { if (img()) img().style.transform = `rotate(${U.rot}deg) scale(${U.zoom})`; };
@@ -410,12 +428,14 @@ function bcFind(day) {
 
 function bcFindGroups() {
   const F = BC.find, s = BC.data.settings;
-  const all = [...new Set([...s.chats, ...(BC.data.wa.chats || [])])];
+  // every chat in your WhatsApp, watched groups (and what you ticked) first; typing filters the list
+  // the chat list holds names or {name, group, …} entries; groups before one-to-one chats
+  const raw = (typeof SH !== "undefined" && SH.waChats) || BC.data.wa.chats || [];
+  const wa = raw.map(c => typeof c === "string" ? { name: c, group: true } : c).filter(c => c && c.name)
+    .sort((a, b) => (b.group ? 1 : 0) - (a.group ? 1 : 0)).map(c => String(c.name));
+  const all = [...new Set([...F.chosen, ...s.chats, ...wa].map(String))];
   const q = F.q.trim().toLowerCase();
-  // no search typed: just your watched groups (and what you picked); typing searches all your WhatsApp chats
-  const shown = q ? all.filter(c => c.toLowerCase().includes(q)).slice(0, 40) : s.chats.slice();
-  [...F.chosen].forEach(c => { if (!shown.includes(c)) shown.unshift(c); });
-  return shown;
+  return q ? all.filter(c => c.toLowerCase().includes(q)) : all;
 }
 
 function bcFindDraw() {
@@ -428,10 +448,13 @@ function bcFindDraw() {
       <fieldset class="bc-scope"><legend>WhatsApp groups to scan</legend>
         <div class="bc-seg"><label class="${F.scope === "selected" ? "on" : ""}"><input type="radio" name="bcf-scope" value="selected" ${F.scope === "selected" ? "checked" : ""}> Selected groups</label>
           <label class="${F.scope === "all" ? "on" : ""}"><input type="radio" name="bcf-scope" value="all" ${F.scope === "all" ? "checked" : ""}> All watched groups (${s.chats.length})</label></div>
-        ${F.scope === "selected" ? `<input id="bcf-q" placeholder="Search WhatsApp groups…" value="${esc(F.q)}">
-          <div class="bc-chips" id="bcf-groups">${groups.map(c => `<label class="bc-pick ${F.chosen.has(c) ? "on" : ""}"><input type="checkbox" data-bcf-g="${esc(c)}" ${F.chosen.has(c) ? "checked" : ""}> ${esc(c)}</label>`).join("")
-            || '<span class="hint">No group matches — load your chats in WhatsApp Delivery first, or type the exact name and press Enter.</span>'}</div>
-          <span class="hint">Pick one group or tick several. Showing your watched groups — type to search all your WhatsApp chats.</span>` : `<div class="hint">${s.chats.map(esc).join(", ") || "No watched groups yet — add them in Setup."}</div>`}
+        ${F.scope === "selected" ? `<div class="bc-gl-top"><input id="bcf-q" placeholder="Search your WhatsApp chats…" value="${esc(F.q)}">
+            <span class="hint" id="bcf-gcount">${F.chosen.size} ticked</span>
+            <button class="btn-outline btn-small" id="bcf-gnone" type="button">Untick all</button>
+            <button class="btn-outline btn-small" id="bcf-gload" type="button">&#8635; Load my chats</button></div>
+          <div class="bc-glist" id="bcf-groups">${groups.map(c => bcFindRow(c)).join("")
+            || '<span class="hint">No chat matches — press “Load my chats”, or type the exact name and press Enter.</span>'}</div>
+          <span class="hint">All your WhatsApp chats — your watched groups are at the top. Tick one or several.</span>` : `<div class="hint">${s.chats.map(esc).join(", ") || "No watched groups yet — add them in Setup."}</div>`}
       </fieldset>
       <div class="bc-how">
         <div class="bc-seg"><label class="${F.how === "auto" ? "on" : ""}"><input type="radio" name="bcf-how" value="auto" ${F.how === "auto" ? "checked" : ""}> Chimera reads the chat</label>
@@ -465,9 +488,15 @@ function bcFindDraw() {
 
 function bcFindRedrawGroups() {
   const F = BC.find, el = document.getElementById("bcf-groups"); if (!el) return;
-  el.innerHTML = bcFindGroups().map(c => `<label class="bc-pick ${F.chosen.has(c) ? "on" : ""}"><input type="checkbox" data-bcf-g="${esc(c)}" ${F.chosen.has(c) ? "checked" : ""}> ${esc(c)}</label>`).join("")
-    || '<span class="hint">No group matches — type the exact name and press Enter.</span>';
+  el.innerHTML = bcFindGroups().map(c => bcFindRow(c)).join("")
+    || '<span class="hint">No chat matches — press “Load my chats”, or type the exact name and press Enter.</span>';
   bcFindWireGroups();
+}
+
+function bcFindRow(c) {
+  const F = BC.find, w = BC.data.settings.chats.includes(c);
+  return `<label class="bc-grow ${F.chosen.has(c) ? "on" : ""}"><input type="checkbox" data-bcf-g="${esc(c)}" ${F.chosen.has(c) ? "checked" : ""}>
+    <span>${esc(c)}</span>${w ? '<span class="bc-gtag">watched</span>' : ""}</label>`;
 }
 
 function bcFindWireGroups() {
@@ -475,7 +504,24 @@ function bcFindWireGroups() {
   document.querySelectorAll("[data-bcf-g]").forEach(cb => cb.onchange = () => {
     if (cb.checked) F.chosen.add(cb.dataset.bcfG); else F.chosen.delete(cb.dataset.bcfG);
     cb.parentElement.classList.toggle("on", cb.checked);
+    const n = document.getElementById("bcf-gcount"); if (n) n.textContent = `${F.chosen.size} ticked`;
   });
+  const none = document.getElementById("bcf-gnone");
+  if (none) none.onclick = () => { F.chosen.clear(); bcFindRedrawGroups(); const n = document.getElementById("bcf-gcount"); if (n) n.textContent = "0 ticked"; };
+  const ld = document.getElementById("bcf-gload");
+  if (ld && !ld.dataset.wired) { ld.dataset.wired = "1"; ld.onclick = async () => {
+    let r; try { r = await API().whatsapp_load_chats(); } catch (x) { r = { ok: false, message: String(x) }; }
+    const n = document.getElementById("bcf-gcount");
+    if (!r.ok) { if (n) n.innerHTML = `<span class="error">${esc(r.message)}</span>`; return; }
+    ld.disabled = true; if (n) n.innerHTML = '<span class="spinner"></span> Reading your chats…';
+    const wait = setInterval(async () => {
+      let st; try { st = await API().get_whatsapp_live(); } catch (x) { return; }
+      if (st.active) return;
+      clearInterval(wait); ld.disabled = false;
+      try { const c = await API().get_whatsapp_chat_list(); if (c && c.chats && c.chats.length) { SH.waChats = c.chats; BC.data.wa.chats = c.chats; } } catch (x) { /* keep */ }
+      if (!BC.find) return;
+      bcFindRedrawGroups(); const m = document.getElementById("bcf-gcount"); if (m) m.textContent = `${BC.find.chosen.size} ticked`;
+    }, 1200); }; }
 }
 
 function bcFindChats() {
@@ -527,7 +573,10 @@ function bcFindRender() {
   const rows = d.requests;
   const main = document.getElementById("bcf-main"); if (!main) return;
   const scanned = d.chats.length;
-  main.innerHTML = (!scanned ? `<p class="hint">No group has been read for ${esc(F.day)} yet — press <b>Search WhatsApp</b>.</p>` : "") + `
+  const unclear = rows.filter(x => x.data_id && (x.status === "unreadable" || (x.status === "approval" && !x.invoice_no)));
+  main.innerHTML = (!scanned ? `<p class="hint">No group has been read for ${esc(F.day)} yet — press <b>Search WhatsApp</b>.</p>` : "")
+    + (unclear.length ? `<div class="bc-warn" style="margin-bottom:10px;"><span><b>${unclear.length} photo${unclear.length > 1 ? "s" : ""} Chimera couldn't read clearly.</b>
+        Type the number in the row, or let WhatsApp take you to each photo.</span><button class="btn-primary bc-amber" id="bcf-wa">Check them in WhatsApp</button></div>` : "") + `
     <div class="bc-scroll"><table class="report-table am-table bc-table"><thead><tr><th><input type="checkbox" id="bcf-all" aria-label="Select all"></th><th>Photo</th>
       <th>Invoice no.</th><th>Territory</th><th>Sender · time</th><th>Note</th></tr></thead><tbody>
       ${rows.map(x => { const can = !done.includes(x.status); const sel = F.sel.has(x.id);
@@ -559,6 +608,7 @@ function bcFindRender() {
     document.getElementById("bcf-addmsg").innerHTML = `<p class="${res.ok ? "hint" : "error"}">${esc(res.message)}</p>`;
     if (res.ok) { await bcFindLoad(); if (res.id) { F.sel.add(res.id); bcFindRender(); } }
   };
+  const fw = document.getElementById("bcf-wa"); if (fw) fw.onclick = () => bcReviewInWa(unclear.map(x => x.id));
   bcFindChat(); bcFindFoot();
 }
 

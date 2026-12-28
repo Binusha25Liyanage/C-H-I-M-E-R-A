@@ -43,7 +43,7 @@ import sfa_config
 import sfa_store
 import whatsapp_sender as WS
 
-BC_VERSION = "2026-12-25c"          # the screen (bill_cancel.js) checks it matches
+BC_VERSION = "2026-12-28a"          # the screen (bill_cancel.js) checks it matches
 LOCK_LANE = "sales"
 LIVE = SA.LiveState("billcancel")
 _ACTIVE = {"loop": None, "browser": None, "thread": None}
@@ -205,8 +205,8 @@ def classify(r, got, bs, known=None):
         return {**out, "status": "skipped", "reason": f"Same invoice as the request from {d['sender'] or 'you'} "
                                                       f"({d['msg_time']}) — handled there."}
     word = BS.cancel_word_in(r.get("caption", ""), bs["cancel_words"])
-    if word:
-        return {**out, "status": "ready", "cancel_word": word, "reason": ""}
+    if word or bs.get("every_photo", True):     # every invoice photo shared there is a cancel request
+        return {**out, "status": "ready", "cancel_word": word or "(every invoice photo)", "reason": ""}
     odd = BS.odd_words(r.get("caption", ""), bs["cancel_words"])
     why = (f"The message says “{odd[0]}”, which isn't one of your cancel words." if odd else
            "No cancel word with the photo." if not (r.get("caption") or "").strip() else
@@ -598,6 +598,8 @@ def run(mode="auto", trigger="manual", day=None, chats=None, ids=None, headless=
     sfa_headless = False if show else st["headless"]
     wa_headless = False if show else st["wa_headless"]
     chats = [c for c in (chats if chats is not None else st["chats"]) if c]
+    if mode == "review":
+        chats = chats or ["-"]
     if mode in ("auto", "scan", "browse") and not chats:
         msg = "No WhatsApp groups are set — add them in Bill Cancellation › Setup."
         LIVE.reset(kind=mode, trigger=trigger)
@@ -620,6 +622,8 @@ def run(mode="auto", trigger="manual", day=None, chats=None, ids=None, headless=
             return _finish(rid, "done", res, needs_sfa)
         if mode == "browse":
             return _finish(rid, *_browse(st, day, chats), needs_sfa)
+        if mode == "review":
+            return _finish(rid, *_review(ids), needs_sfa)
         if mode in ("auto", "scan"):
             LIVE.set(lanes=[_lane("WhatsApp · find requests", ["read", "photos"])], phase="whatsapp")
             LIVE.lane(0, status="running", started=time.time())
@@ -691,6 +695,54 @@ def _browse(st, day, chats):
     if problems:
         msg += " Not added: " + "; ".join(problems) + "."
     LIVE.set(browse_ids=ids)
+    return "done", msg
+
+
+def _review(ids=None):
+    """'Check them in WhatsApp': WhatsApp goes to each unclear photo in turn; the numbers you type there approve them.
+    ids: these requests (else every photo waiting for its number). -> (status, message)"""
+    rows = [r for r in BS.query("status IN ('unreadable','approval') AND data_id<>''", order="chat, msg_date, msg_time, id")
+            if ids is None or r["id"] in ids]
+    if not rows:
+        return "done", "No photos are waiting for you to check."
+    items = [{"id": r["id"], "chat": r["chat"], "data_id": r["data_id"], "day": r["msg_date"], "time": r["msg_time"],
+              "sender": r["sender"], "read": r["invoice_read"], "guess": r["invoice_no"] or "", "terr": r["territory_text"]}
+             for r in rows]
+    LIVE.set(lanes=[_lane(f"WhatsApp · you check {len(items)} photo(s)", ["open", "you"])], phase="whatsapp")
+    LIVE.lane(0, status="running", started=time.time())
+    LIVE.step(0, "open", "active")
+
+    async def fn(page):
+        LIVE.step(0, "open", "done")
+        LIVE.step(0, "you", "active")
+        return await BW.review(page, items, lambda m, lv="info": _log(m, lv, "WhatsApp"), LIVE.cancelled)
+    res = _wa(fn, False)
+    if res.get("stopped"):
+        raise Cancelled()
+    if not res.get("done"):
+        LIVE.step(0, "you", "skipped")
+        LIVE.lane(0, status="done", message="Closed without sending numbers.")
+        return "done", "Closed WhatsApp — nothing was changed."
+    approved, skipped, problems = [], 0, []
+    for k, v in (res.get("values") or {}).items():
+        rid = int(k)
+        if v.get("skip"):
+            BS.decide(rid, "skip")
+            skipped += 1
+            continue
+        if not (v.get("inv") or "").strip():
+            continue
+        ok, msg = BS.decide(rid, "approve", v["inv"], v.get("terr"))
+        if ok:
+            approved.append(rid)
+        else:
+            problems.append(f"{v['inv']}: {msg}")
+    LIVE.step(0, "you", "done")
+    LIVE.lane(0, status="done", message=f"{len(approved)} number(s) typed, {skipped} skipped.")
+    LIVE.set(browse_ids=approved)
+    msg = f"{len(approved)} photo(s) now have their number and are ready to cancel" + (f", {skipped} skipped" if skipped else "") + "."
+    if problems:
+        msg += " Not changed: " + "; ".join(problems) + "."
     return "done", msg
 
 

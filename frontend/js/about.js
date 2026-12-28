@@ -62,7 +62,7 @@ const ABOUT_SERVICES = [
     ["truck", "Distributor Loadings", "beta", "Suggested quantities, Add loading (answers SFA's confirmation), then Prepare → View Loadings by territory and date → Confirm, which always waits for you."],
     ["truck", "Auto add loadings", "beta", "On schedule, adds loadings for the territories you choose — SFA's suggested quantities or the whole stock. Territories SFA suggests nothing for are paused and asked about once; then confirm automatically, ask first, or leave them."],
     ["users", "Distributor list update", "beta", "Keeps the Loadings distributor list in step with SFA's Users page, on schedule or by button."],
-    ["file", "Bill Cancellation", "beta", "Invoices people ask to cancel in your WhatsApp groups (an invoice photo + \u201cplz cancel\u201d) are read, cancelled in SFA as a whole-invoice delivery return and reacted to with your emoji. Odd wording or an unreadable number waits for you; an invoice not in SFA yet gets a \u201cplease sync\u201d reply and is tagged — dry run first."],
+    ["file", "Bill Cancellation", "beta", "Invoice photos shared in your cancellation WhatsApp groups are read, cancelled in SFA as a whole-invoice delivery return and reacted to with your emoji. An unclear photo waits for you (WhatsApp can take you to each one in turn, or you can look yourself with Chimera's box inside WhatsApp); an invoice not in SFA yet gets a \u201cplease sync\u201d reply and is tagged — dry run first."],
   ]],
   ["Outlets & routes", [
     ["map", "Daily itinerary", "beta", "From 23:59 the next day's route of every working territory is read from SFA — and caught up if the PC was off."],
@@ -144,7 +144,7 @@ const ABOUT_FLOWS = [
   { id: "billcancel", label: "Bill Cancellation", icon: "file", steps: [
     ["chat", "Watch", "Your WhatsApp groups", "The groups set in Setup are opened (scheduled runs: today's messages only; Find requests: the day and groups you pick)."],
     ["eye", "Photos", "Nobody dealt with yet", "Invoice photos without your reaction (or one from the people who also cancel invoices) are saved with their caption and the sender's next message."],
-    ["file", "Read", "Claude or Gemini", "Each photo is read once: is it an invoice, its number and net amount. A cancel word goes ahead; odd wording waits for your approval with a screenshot of the chat; an unreadable number waits for you to type it."],
+    ["file", "Read", "Claude or Gemini", "Each photo is read once: is it an invoice, its number and net amount. Every invoice photo is a cancel request (or, with that switched off, only those with a cancel word). An unclear number waits for you: type it, or Check them in WhatsApp takes you to each photo in turn."],
     ["shield", "Find in SFA", "View Invoices", "Date From / To = the message's day, Search, then the number in the table's search box. Not there: the rep gets a \u201cplease sync\u201d reply and the invoice is tagged; already returned: just reacted to; territory or amount different: asks you."],
     ["list", "Cancel", "Delivery return", "\u21ba under ON DELIVERY RETURN → Return Type + Reasons (your Setup values) → SAVE → Yes → Good job, then checked again on View Invoices."],
     ["check", "React", "Your emoji", "The photo gets your reaction in WhatsApp, so everyone sees it's done. Dry run fills SFA without saving and doesn't react or reply."],

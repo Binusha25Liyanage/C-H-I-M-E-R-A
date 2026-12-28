@@ -954,8 +954,10 @@
                 <div class="form-row" style="align-items:center;margin-top:8px;">Keep checking tagged invoices for <input id="bc-tagdays" type="number" min="0" max="30" style="width:70px;"> day(s), then remind me</div>
               </div>
               <div class="card">
-                <h3>6 &middot; Words that mean &ldquo;cancel&rdquo;</h3>
-                <p class="hint">A message with one of these words is cancelled straight away. Anything else with an invoice photo (an odd spelling, no word at all)
+                <h3>6 &middot; Which photos to cancel</h3>
+                <label class="ds-switch"><span class="switch2"><input type="checkbox" id="bc-every"><span></span></span> <span><b>Every invoice photo is a cancel request</b> &mdash;
+                  the groups are only used for cancellations, so no &ldquo;cancel&rdquo; message is needed next to the photo</span></label>
+                <p class="hint" id="bc-words-hint">With this off, a photo with one of these words is cancelled straight away; anything else (an odd spelling, no word at all)
                   waits for your approval, with a screenshot of the chat.</p>
                 <div class="bc-chips" id="bc-words"></div>
                 <div class="form-row bc-add"><input id="bc-word-in" placeholder="Add a word"><button class="btn-outline bc-red" id="bc-word-add">Add</button></div>

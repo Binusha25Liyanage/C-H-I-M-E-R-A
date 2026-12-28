@@ -1449,3 +1449,13 @@ html.is-scrolling { scrollbar-color: rgba(60, 60, 67, .45) transparent; }
 .bc-grid label > span[id$="-box"] { display: block; }
 .bc-how { flex: 1 1 100%; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; border-top: 1px solid #e6e6e8; padding-top: 10px; }
 .bc-how > .hint { flex: 1 1 320px; }
+/* Find › all WhatsApp chats as a tick list */
+.bc-gl-top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.bc-gl-top input { flex: 1; min-width: 200px; }
+.bc-glist { max-height: 190px; overflow-y: auto; border: 1px solid #d6d7db; border-radius: 8px; background: #fff; margin: 6px 0; }
+.bc-grow { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid #f0f0f2; cursor: pointer; font-size: 14px; }
+.bc-grow:last-child { border-bottom: none; }
+.bc-grow:hover { background: #fafafa; }
+.bc-grow.on { background: var(--color-danger-bg); }
+.bc-grow span:first-of-type { flex: 1; }
+.bc-gtag { font-size: 11px; color: var(--color-primary); border: 1px solid var(--color-primary); border-radius: 999px; padding: 0 7px; }

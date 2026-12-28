@@ -236,6 +236,7 @@ RUN_WORDS = {
     "billcancel:scan": ("Bill cancellation — finding requests", "bill-cancel"),
     "billcancel:options": ("Reading SFA's return options", "bill-cancel-setup"),
     "billcancel:browse": ("Bill cancellation — numbers from WhatsApp", "bill-cancel-find"),
+    "billcancel:review": ("Bill cancellation — photos checked in WhatsApp", "bill-cancel"),
     "reports": ("SFA reports", "automation"),
     "loadings:prepare": ("Reading loadings for approval", "loadings"),
     "loadings:confirm": ("Confirming loadings in SFA", "loadings"),

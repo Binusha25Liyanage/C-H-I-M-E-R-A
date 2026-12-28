@@ -370,7 +370,7 @@ async def goto(page, url, timeout_ms):
         try:
             return await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
         except Exception as e:
-            if "interrupted by another navigation" not in str(e) or attempt == 3:
+            if not any(k in str(e) for k in ("interrupted by another navigation", "ERR_ABORTED")) or attempt == 3:
                 raise
             try:
                 await page.wait_for_load_state("domcontentloaded", timeout=10000)

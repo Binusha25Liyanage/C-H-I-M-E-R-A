@@ -62,6 +62,15 @@ _ROWS_JS = r"""
     const imgs = [...m.querySelectorAll('img')].filter(i => vis(i) && !i.classList.contains('emoji')
       && (i.naturalWidth >= 60 || i.offsetWidth >= 60) && /^(blob:|data:image|https?:)/.test(i.getAttribute('src') || ''));
     let img = '';
+    if (!imgs.length) {      // photos shown as a background picture, or only as an "Open picture" button
+      const bg = [...m.querySelectorAll('div, span')].filter(e => vis(e) && e.offsetWidth >= 80 && e.offsetHeight >= 80
+        && /url\(/.test(getComputedStyle(e).backgroundImage || ''));
+      const btn = [...m.querySelectorAll('[aria-label], [data-testid], [data-icon]')].filter(vis).find(e =>
+        /open picture|view photo|image|photo|media/i.test((e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('data-testid') || '')
+          + ' ' + (e.getAttribute('data-icon') || '')) && e.offsetWidth >= 60);
+      if (bg.length) imgs.push(bg.sort((a, b) => (b.offsetWidth * b.offsetHeight) - (a.offsetWidth * a.offsetHeight))[0]);
+      else if (btn) imgs.push(btn);
+    }
     if (imgs.length) {
       const big = imgs.sort((a, b) => (b.offsetWidth * b.offsetHeight) - (a.offsetWidth * a.offsetHeight))[0];
       img = `${token}-i${k}`; big.setAttribute('data-chimera-img', img);
@@ -197,6 +206,47 @@ class ReadIssue(Exception):
     pass
 
 
+_OUTLINE_JS = r"""
+() => {
+  // An outline of the open chat's page WITHOUT its words: tags, roles, ids' shape, icon names, UI labels, picture
+  // sizes and how long each text is — enough to fix Chimera's reading when WhatsApp changes, nothing private.
+  const UI = /(react|reaction|menu|context|open picture|picture|photo|image|video|document|message|forward|reply|status|read|delivered|sent|pending|time|search|chat|list|today|yesterday|unread|download|play)/i;
+  const main = document.querySelector('#main') || document.body; const out = []; let n = 0;
+  const walk = (e, d) => {
+    if (n++ > 4000 || d > 40) return;
+    const a = []; a.push(e.tagName.toLowerCase());
+    for (const k of ['role', 'data-testid', 'data-icon', 'tabindex', 'dir']) if (e.getAttribute(k) !== null) a.push(`${k}=${e.getAttribute(k)}`);
+    const id = e.getAttribute('data-id'); if (id) { const p = id.split('_'); a.push(`data-id=${p[0]}_<chat${(p[1] || '').replace(/^[^@]*/, '')}>_<msg>${p.length > 3 ? '_<member' + (p.slice(3).join('_').replace(/^[^@]*/, '')) + '>' : ''}`); }
+    const al = e.getAttribute('aria-label'); if (al) a.push('aria=' + (UI.test(al) && al.length < 40 ? al : `<${al.length} chars>`));
+    if (e.getAttribute('data-pre-plain-text') !== null) a.push('pre-plain-text=' + e.getAttribute('data-pre-plain-text').replace(/\] .*$/, '] <name>'));
+    if (e.className && typeof e.className === 'string') a.push('class=' + e.className.split(/\s+/).filter(c => /message|copyable|selectable|emoji|focusable|_/.test(c)).slice(0, 4).join('.'));
+    if (e.tagName === 'IMG') a.push(`src=${(e.getAttribute('src') || '').split(':')[0]} ${e.naturalWidth}x${e.naturalHeight} shown ${e.offsetWidth}x${e.offsetHeight}`);
+    const bg = getComputedStyle(e).backgroundImage; if (bg && bg !== 'none') a.push('background-image ' + e.offsetWidth + 'x' + e.offsetHeight);
+    if (!e.children.length) { const t = (e.textContent || '').trim(); if (t) a.push(/^(TODAY|YESTERDAY|[A-Z]+DAY)$/i.test(t) || /^\d{1,2}[:.]\d{2}/.test(t) || /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(t) ? `"${t}"` : `<text ${t.length}>`); }
+    out.push('  '.repeat(d) + a.join(' '));
+    for (const c of e.children) walk(c, d + 1);
+  };
+  walk(main, 0);
+  return out.join('\n');
+}
+"""
+
+
+async def save_outline(page, why):
+    """Saves the word-free outline of the WhatsApp page + a screenshot. -> path of the outline file ('' if it failed)."""
+    try:
+        d = os.path.join(os.path.expanduser("~"), "Chimera", "screenshots", "bill_cancel")
+        os.makedirs(d, exist_ok=True)
+        stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
+        path = os.path.join(d, f"whatsapp_outline_{stamp}.txt")
+        text = await page.evaluate(_OUTLINE_JS)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"Chimera {why} — outline of WhatsApp Web's chat page (no message text, names or numbers)\n\n{text}")
+        return path
+    except Exception:
+        return ""
+
+
 # ---------------------------------------------------------------------------
 # Dates
 # ---------------------------------------------------------------------------
@@ -295,6 +345,14 @@ def assign_dates(rows, today=None):
             last_member, last_name, last_phone = r["member"], name, phone
         msgs.append({**r, "day": cur.isoformat() if cur else "", "time": t or _time24(r.get("time")),
                      "sender": "" if r.get("outgoing") else name, "phone": "" if r.get("outgoing") else phone})
+    # a photo without a caption has no date of its own: before any dated message / chip it takes the day of the
+    # message right after it (WhatsApp's date chips aren't always rows Chimera can read)
+    nxt = ""
+    for m in reversed(msgs):
+        if m["day"]:
+            nxt = m["day"]
+        elif nxt:
+            m["day"] = nxt
     return msgs
 
 
@@ -355,12 +413,15 @@ async def read_day(page, chat, day, log, today=None, max_scrolls=80, opened=Fals
         if not sc or not sc["moved"]:
             break
     out = [seen[i] for i in order if seen[i].get("day") == day]
-    if not seen:
-        res = await _rows(page)
-        if not res.get("ok") or not res.get("msgs"):
-            shot = await WS._dump_page(page, "bill_cancel_no_messages")
+    if not seen or not any(m.get("img") for m in seen.values()):
+        path = await save_outline(page, f"found {len(seen)} message(s) and no photos in {chat}")
+        if not seen:
             log(f"{chat}: Chimera couldn't read the messages on WhatsApp's page (it may have changed)."
-                + (f" Saved for a fix: {shot}" if shot else ""), "warn")
+                + (f" Send this file to support so it can be fixed: {path}" if path else ""), "warn")
+        else:
+            days = sorted({m.get('day') or '?' for m in seen.values()})
+            log(f"{chat}: read {len(seen)} message(s) ({', '.join(days)}) but none with a photo."
+                + (f" If there are photos, send this file to support so Chimera can be fixed: {path}" if path else ""), "warn")
     return out
 
 
@@ -728,3 +789,139 @@ async def browse(page, day, chats, log, cancelled, timeout_s=3600):
                                            "" if ok else f"No messages from {day} were found in {cur}."])
             log(f"Moved to {cur} at {day}.")
     return {"done": False, "entries": saved, "timeout": True}
+
+
+# ---------------------------------------------------------------------------
+# "Check them in WhatsApp": Chimera takes WhatsApp to each unclear photo in turn (its group, its message, the photo
+# opened) and a box asks for that photo's number. Done sends the numbers back.
+# ---------------------------------------------------------------------------
+REVIEW_JS = r"""
+([items, i, note]) => {
+  const S = window.__chimeraR = window.__chimeraR || {values: {}, cmd: null};
+  S.i = i; S.items = items;
+  let box = document.getElementById('chimera-review'); if (box) box.remove();
+  box = document.createElement('div'); box.id = 'chimera-review';
+  box.style.cssText = 'position:fixed;top:70px;right:24px;width:360px;z-index:2147483000;background:#fff;color:#1c1c1c;border-radius:12px;' +
+    'box-shadow:0 12px 40px rgba(0,0,0,.45);font:14px "Segoe UI",system-ui,sans-serif;';
+  document.body.appendChild(box);
+  const RE = /^INV(\/\d{1,10}){3,7}$/;
+  const clean = s => (s || '').replace(/\s+/g, '').toUpperCase().replace(/\\/g, '/');
+  const esc = s => String(s || '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+  const it = items[i], v = S.values[it.id] = S.values[it.id] || {inv: it.guess || '', terr: it.terr || '', skip: false};
+  const doneN = items.filter(x => { const y = S.values[x.id]; return y && (y.skip || RE.test(clean(y.inv))); }).length;
+  const bad = v.inv && !RE.test(clean(v.inv)) && !v.skip;
+  box.innerHTML = `
+    <div data-drag style="background:#B5121B;color:#fff;padding:10px 14px;border-radius:12px 12px 0 0;cursor:move;display:flex;justify-content:space-between;">
+      <b>Chimera · photo ${i + 1} of ${items.length}</b><span style="font-size:12px;">${doneN} done</span></div>
+    <div style="padding:10px 14px;display:flex;flex-direction:column;gap:8px;">
+      <div style="font-size:13px;"><b>${esc(it.chat)}</b><br><span style="color:#555;">${esc(it.sender || '')} · ${esc(it.day)} ${esc(it.time || '')}</span></div>
+      ${note ? `<div style="font-size:12.5px;background:#fff6e5;color:#6b4a00;border-radius:6px;padding:6px 8px;">${esc(note)}</div>` : ''}
+      <div style="font-size:12.5px;color:#555;">Chimera read: <span style="font-family:Consolas,monospace;color:#B5121B;">${esc(it.read || 'nothing')}</span></div>
+      <input data-inv value="${esc(v.inv)}" placeholder="INV/1000/…" ${v.skip ? 'disabled' : ''} style="padding:8px;border:1px solid ${bad ? '#B5121B' : '#ccc'};border-radius:6px;font-family:Consolas,monospace;font-size:14px;">
+      ${bad ? '<div style="font-size:11.5px;color:#B5121B;">Type the whole number, like INV/1000/496/80/495/001238</div>' : ''}
+      <input data-terr value="${esc(v.terr)}" placeholder="Territory (optional)" ${v.skip ? 'disabled' : ''} style="padding:7px;border:1px solid #ccc;border-radius:6px;">
+      <label style="font-size:13px;display:flex;gap:6px;align-items:center;"><input type="checkbox" data-skip ${v.skip ? 'checked' : ''}> Not an invoice to cancel — skip it</label>
+      <div style="display:flex;gap:6px;">
+        <button data-prev ${i ? '' : 'disabled'} style="flex:1;padding:7px;border:1px solid #ccc;background:#fff;border-radius:6px;cursor:pointer;">‹ Previous</button>
+        <button data-photo style="flex:1;padding:7px;border:1px solid #ccc;background:#fff;border-radius:6px;cursor:pointer;">Show the photo</button>
+        <button data-next ${i < items.length - 1 ? '' : 'disabled'} style="flex:1;padding:7px;border:1px solid #B5121B;color:#B5121B;background:#fff;border-radius:6px;cursor:pointer;">Next ›</button></div>
+    </div>
+    <div style="padding:10px 14px;border-top:1px solid #eee;display:flex;gap:8px;justify-content:flex-end;">
+      <button data-cancel style="padding:8px 12px;border:1px solid #ccc;background:#fff;border-radius:6px;cursor:pointer;">Cancel</button>
+      <button data-done style="padding:8px 12px;border:none;background:#B5121B;color:#fff;border-radius:6px;cursor:pointer;font-weight:600;">Done — send ${doneN} to Chimera</button></div>`;
+  ['keydown', 'keyup', 'keypress', 'paste'].forEach(t => box.addEventListener(t, e => { e.stopPropagation();
+    if (t === 'keydown' && e.key === 'Enter' && e.target.dataset.inv !== undefined && i < items.length - 1) S.cmd = {go: i + 1}; }));
+  box.addEventListener('input', e => { if (e.target.dataset.inv !== undefined) v.inv = e.target.value; if (e.target.dataset.terr !== undefined) v.terr = e.target.value; });
+  box.addEventListener('change', e => { if (e.target.dataset.skip !== undefined) { v.skip = e.target.checked; S.cmd = {go: i, redraw: true}; } });
+  box.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.prev !== undefined) S.cmd = {go: i - 1};
+    if (b.dataset.next !== undefined) S.cmd = {go: i + 1};
+    if (b.dataset.photo !== undefined) S.cmd = {photo: true};
+    if (b.dataset.done !== undefined) S.cmd = {done: true};
+    if (b.dataset.cancel !== undefined) S.cmd = {cancel: true}; });
+  box.addEventListener('mousedown', e => { if (!e.target.closest('[data-drag]')) return;
+    const r = box.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+    const mv = ev => { box.style.left = (ev.clientX - dx) + 'px'; box.style.top = (ev.clientY - dy) + 'px'; box.style.right = 'auto'; };
+    const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); };
+    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up); });
+  const f = box.querySelector('[data-inv]'); if (f && !v.skip) { f.focus(); f.setSelectionRange(f.value.length, f.value.length); }
+  return true;
+}
+"""
+
+
+async def _show_item(page, it, cur_chat, open_photo=True):
+    """Takes WhatsApp to the item's message (its group, scrolled to it, outlined, photo opened). -> (chat, note)."""
+    note = ""
+    try:
+        await page.keyboard.press("Escape")
+        if it["chat"] != cur_chat:
+            await WS._reset_screen(page)
+            await WS._open_chat(page, it["chat"])
+            await page.wait_for_timeout(800)
+            await _scroll(page, "bottom")
+            await page.wait_for_timeout(500)
+        row = await fresh_handles(page, it["data_id"])
+        if not row:
+            return it["chat"], "Chimera couldn't find this message in the chat (it may be far up) — scroll to it yourself."
+        await page.evaluate("([t]) => { document.querySelectorAll('[data-chimera-focus]').forEach(e => { e.style.outline = ''; "
+                            "e.removeAttribute('data-chimera-focus'); }); const b = document.querySelector(`[data-chimera-b='${t}']`); "
+                            "if (b) { b.scrollIntoView({block: 'center'}); b.style.outline = '3px solid #B5121B'; b.style.outlineOffset = '3px'; "
+                            "b.setAttribute('data-chimera-focus', '1'); } }", [row["bubble"]])
+        if open_photo and row.get("img"):
+            try:
+                await WS._click(page.locator(f"[data-chimera-img='{row['img']}']").first, "the photo", escape=False)
+            except Exception:
+                note = "Couldn't open the photo — click it in the chat."
+        return it["chat"], note
+    except WS.WAError as e:
+        return cur_chat, str(e)
+
+
+async def review(page, items, log, cancelled, timeout_s=3600):
+    """items: [{id, chat, data_id, day, time, sender, read, guess, terr}] -> {'done', 'values': {id: {inv, terr, skip}}}"""
+    i, cur = 0, None
+    cur, note = await _show_item(page, items[0], cur)
+    await page.evaluate(REVIEW_JS, [items, 0, note])
+    log(f"WhatsApp is showing photo 1 of {len(items)} ({items[0]['chat']}). Type its number in Chimera's box.")
+    t0, values = time.time(), {}
+    while time.time() - t0 < timeout_s:
+        if cancelled():
+            return {"done": False, "values": values, "stopped": True}
+        await page.wait_for_timeout(700)
+        try:
+            st = await page.evaluate("() => window.__chimeraR ? JSON.parse(JSON.stringify(window.__chimeraR)) : null")
+            present = await page.evaluate("() => !!document.getElementById('chimera-review')")
+        except Exception:
+            st, present = None, False
+        if st:
+            values = st.get("values") or values
+        if not present:
+            try:
+                await page.evaluate("(v) => { window.__chimeraR = {values: v, cmd: null}; }", values)
+                await page.evaluate(REVIEW_JS, [items, i, ""])
+            except Exception:
+                pass
+            continue
+        cmd = (st or {}).get("cmd")
+        if not cmd:
+            continue
+        await page.evaluate("() => { window.__chimeraR.cmd = null; }")
+        if cmd.get("cancel"):
+            return {"done": False, "values": {}}
+        if cmd.get("done"):
+            return {"done": True, "values": values}
+        if cmd.get("photo"):
+            cur, note = await _show_item(page, items[i], cur)
+            await page.evaluate(REVIEW_JS, [items, i, note])
+            continue
+        if "go" in cmd:
+            j = max(0, min(len(items) - 1, int(cmd["go"])))
+            if cmd.get("redraw") or j == i:
+                await page.evaluate(REVIEW_JS, [items, i, ""])
+                continue
+            i = j
+            cur, note = await _show_item(page, items[i], cur)
+            await page.evaluate(REVIEW_JS, [items, i, note])
+            log(f"Photo {i + 1} of {len(items)} ({items[i]['chat']}).")
+    return {"done": False, "values": values, "timeout": True}

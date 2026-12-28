@@ -125,7 +125,7 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(caps["false_g_B1_94772222222@c.us"], "")
 
     def test_what_a_read_photo_becomes(self):
-        bs = BS.settings()
+        bs = {**BS.settings(), "every_photo": False}
         terr = ["Testville", "Sample Town"]
         r = {"id": 0, "caption": "Plz cancal this bill Testville"}
         out = BC.classify(r, {"is_invoice": True, "invoice_no": "INV/1/2/3/4/5", "sure": True, "net_amount": "100.00"}, bs, terr)
@@ -140,6 +140,26 @@ class ReadingTest(unittest.TestCase):
         rid = BS.add({"msg_key": "x|1", "invoice_no": "INV/1/2/3/4/5", "status": "cancelled", "sender": "A", "msg_date": "2026-12-25"})
         out = BC.classify({"id": rid + 1, "caption": "cancel"}, {"is_invoice": True, "invoice_no": "INV/1/2/3/4/5", "sure": True}, bs, terr)
         self.assertEqual(out["status"], "already")
+
+    def test_every_photo_is_a_request(self):
+        """The default: groups only used for cancellations -> any readable invoice photo is ready, word or not."""
+        bs = BS.settings()
+        self.assertTrue(bs["every_photo"])
+        out = BC.classify({"id": 0, "caption": ""}, {"is_invoice": True, "invoice_no": "INV/1000/164/20/77/005009", "sure": True}, bs, [])
+        self.assertEqual(out["status"], "ready")
+        out = BC.classify({"id": 0, "caption": "pls remov"}, {"is_invoice": True, "invoice_no": "INV/1000/164/20/77/005010", "sure": True}, bs, [])
+        self.assertEqual(out["status"], "ready")
+        out = BC.classify({"id": 0, "caption": ""}, {"is_invoice": True, "invoice_no": "INV/1000/164/20/??", "sure": False}, bs, [])
+        self.assertEqual(out["status"], "unreadable")
+        BS.save_settings({"every_photo": False})
+        self.assertFalse(BS.settings()["every_photo"])
+        BS.save_settings({"every_photo": True})
+
+    def test_photo_without_date_takes_the_next_day(self):
+        """A photo bubble with no copy header before any date chip gets the day of the message after it."""
+        rows = [{"kind": "msg", "pre": None, "text": "", "img": "a"},
+                {"kind": "msg", "pre": "[10:21, 28/12/2026] A: ", "text": "cancel"}]
+        self.assertEqual([m["day"] for m in BW.assign_dates(rows, date(2026, 12, 28))], ["2026-12-28", "2026-12-28"])
 
     def test_typed_numbers_and_decisions(self):
         rid = BS.add({"msg_key": "g|1", "chat": GROUP, "data_id": "1", "msg_date": TODAY.isoformat(), "status": "unreadable",
@@ -244,7 +264,7 @@ class BrowserTest(unittest.TestCase):
         cls.sfa.stop()
 
     def _settings(self, **kw):
-        BS.save_settings({"chats": [GROUP], "trusted": [{"name": "Ms. Admin", "phone": ""}],
+        BS.save_settings({"chats": [GROUP], "trusted": [{"name": "Ms. Admin", "phone": ""}], "every_photo": False,
                           "invoice_url": self.sfa.url + "/it/invoice", **kw})
 
     def _status(self):
@@ -366,6 +386,50 @@ class BrowserTest(unittest.TestCase):
                          [("INV/1000/1/1/1/000874", "approved", GROUP, "Testville"), ("INV/1000/2/2/2/001299", "approved", "", "")])
         self.assertIn("_T5_", rows[0]["data_id"])
         self.assertEqual(sorted(r["invoice_no"] for r in BS.to_cancel()), ["INV/1000/1/1/1/000874", "INV/1000/2/2/2/001299"])
+
+    def test_6_check_unclear_photos_in_whatsapp(self):
+        """WhatsApp goes to each unclear photo (its group, outlined, opened); you type the number in the box, Next, skip
+        one, Done -> the typed one is approved with its photo, the skipped one is skipped."""
+        import asyncio
+        fresh()
+        self._settings()
+        # two unclear photos (the fake chat's T5 and T6 messages), as a scan would have left them
+        mid = {m["id"]: m for m in self.msgs}
+        rids = [BS.add({"msg_key": f"{GROUP}|{k}", "chat": GROUP, "data_id": f"false_{mid[k]['group']}_{k}_{mid[k]['member']}",
+                        "msg_date": TODAY.isoformat(), "msg_time": mid[k]["time"], "sender": mid[k]["name"], "source": "scan",
+                        "invoice_read": "INV/1000/?", "status": "unreadable"}) for k in ("T5", "T6")]
+        items = [{"id": r["id"], "chat": r["chat"], "data_id": r["data_id"], "day": r["msg_date"], "time": r["msg_time"],
+                  "sender": r["sender"], "read": r["invoice_read"], "guess": "", "terr": r["territory_text"]}
+                 for r in map(BS.get, rids)]
+        from playwright.async_api import async_playwright
+
+        async def go():
+            async with async_playwright() as p:
+                b = await p.chromium.launch(channel="chrome", headless=True)
+                page = await b.new_page(viewport={"width": 1400, "height": 900})
+                await page.goto(self.wa.url)
+                await page.wait_for_selector("#pane-side")
+
+                async def you():
+                    await page.wait_for_selector("#chimera-review :text('photo 1 of 2')", timeout=60000)
+                    assert await page.evaluate("() => !!document.querySelector('[data-chimera-focus]')")
+                    await page.fill("#chimera-review [data-inv]", "INV/1000/1/1/1/000874")
+                    await page.click("#chimera-review [data-next]")
+                    await page.wait_for_selector("#chimera-review :text('photo 2 of 2')")
+                    await page.check("#chimera-review [data-skip]")
+                    await page.wait_for_selector("#chimera-review :text('Done — send 2')")
+                    await page.click("#chimera-review [data-done]")
+                res, _ = await asyncio.gather(BW.review(page, items, lambda *a: None, lambda: False), you())
+                await b.close()
+                return res
+        res = asyncio.run(go())
+        self.assertTrue(res["done"])
+        with mock.patch.object(BC, "_wa", side_effect=lambda fn, h: res):
+            st, msg = BC._review()
+        self.assertIn("1 photo(s) now have their number", msg)
+        a, sk = BS.get(items[0]["id"]), BS.get(items[1]["id"])
+        self.assertEqual((a["status"], a["invoice_no"]), ("approved", "INV/1000/1/1/1/000874"))
+        self.assertEqual(sk["status"], "skipped")
 
     def test_3_reads_options_from_sfa(self):
         fresh()
