@@ -72,8 +72,20 @@ function rnRender() {
   const idleRow = (p) => { const r = p.result || {};
     return `<div class="rn-idle"><div class="rn-ico small">${rnIcon(p.id)}</div><span>${esc(p.label)}</span>
       <span class="hint">${r.message ? "Last: " + esc(r.message.length > 90 ? r.message.slice(0, 88) + "…" : r.message) : "Idle"}</span></div>`; };
+  const bg = d.background || [];      // jobs this screen can't follow live: in the background Chimera, or a single step here
+  const bgCard = (b) => `<div class="rn-card active rn-bg" data-lane="${esc(b.lane)}">
+      <div class="rn-top">
+        <div class="rn-ico">${rnIcon(b.lane)}</div>
+        <div class="rn-what"><b>${esc(b.owner || b.label)}</b>
+          <div class="hint">${b.where === "background" ? `Running in the background Chimera (the scheduled runner, process ${b.pid})` : "A single job in this window (it has no live view)"} · ${esc(b.label)}</div></div>
+        <div class="rn-meta"><span class="rn-pulse"></span> ${b.stop_asked ? "Stop asked…" : "Running"}<div class="hint">${esc(rnDur(b.elapsed))}${b.since ? " · since " + esc(rnHM(b.since)) : ""}</div></div>
+        ${b.stop_asked && b.stop_asked_ago > 30 ? `<button class="btn-stop btn-small" data-rn-bgforce="${esc(b.lane)}">&#9632; Force stop</button>`
+          : `<button class="btn-stop btn-small" data-rn-bgstop="${esc(b.lane)}" ${b.stop_asked ? "disabled" : ""}>&#9632; Stop</button>`}
+      </div>
+      ${b.stop_asked ? `<div class="hint" style="margin-top:8px;">Stop asked ${esc(rnDur(b.stop_asked_ago))} ago — it stops at its next safe point.${b.stop_asked_ago > 30 ? " Still running? <b>Force stop</b> ends the background Chimera (and anything else it's doing)." : ""}</div>` : ""}
+    </div>`;
   document.getElementById("rn-running").innerHTML =
-    (act.length ? act.map(card).join("") : `<div class="rn-quiet">Nothing is running right now.</div>`)
+    (act.length || bg.length ? act.map(card).join("") + bg.map(bgCard).join("") : `<div class="rn-quiet">Nothing is running right now.</div>`)
     + `<div class="rn-idles">${idle.map(idleRow).join("")}</div>`;
   // keep open logs scrolled to the end
   document.querySelectorAll(".rn-log").forEach(b => b.scrollTop = b.scrollHeight);
@@ -106,6 +118,17 @@ window.onRunningView = onRunningView;
     if (b.dataset.rnLog) { RN.openLogs.has(b.dataset.rnLog) ? RN.openLogs.delete(b.dataset.rnLog) : RN.openLogs.add(b.dataset.rnLog); rnRender(); }
     if (b.dataset.rnCopy) { const p = RN.data.running.find(x => x.id === b.dataset.rnCopy);
       copyText((p.log || []).map(x => `${x.t} ${x.level.toUpperCase()} ${x.lane ? "[" + x.lane + "] " : ""}${x.msg}`).join("\n"), b); }
+    if (b.dataset.rnBgstop || b.dataset.rnBgforce) {
+      const lane = b.dataset.rnBgstop || b.dataset.rnBgforce, force = !!b.dataset.rnBgforce;
+      const it = (RN.data.background || []).find(x => x.lane === lane) || {};
+      confirmModal(force ? "Force stop" : "Stop " + (it.label || "job"), force
+        ? `End the background Chimera (process ${esc(String(it.pid))})? <b>${esc(it.owner || "")}</b> stops at once — and anything else that background Chimera is doing stops too. If it was saving in SFA at that moment, check it there.`
+        : `Stop <b>${esc(it.owner || it.label || "")}</b>? ${it.where === "background" ? "The background Chimera stops it at its next safe point (between distributors, reports, invoices…)." : "Chimera closes its browser and frees the lane."} Whatever it finished is kept.`,
+        force ? "Force stop" : "Stop now", async () => {
+          const r = await API().stop_background_job(lane, force); rnLoad();
+          openModal({ title: force ? "Force stop" : "Stop", body: `<div class="${r.ok ? "ok-box" : "problem-box"}">${esc(r.message)}</div>`,
+                      footer: `<button class="btn-primary" onclick="closeModal()">OK</button>` }); }, true);
+    }
     if (b.dataset.rnStop) { const p = RN.data.running.find(x => x.id === b.dataset.rnStop);
       confirmModal("Stop " + p.label, `Stop <b>${esc(p.title)}</b> now? The other processes keep going. Whatever it finished is kept;
         it continues from there next time.`, "Stop now", async () => { const r = await API().stop_process(p.id); rnLoad();

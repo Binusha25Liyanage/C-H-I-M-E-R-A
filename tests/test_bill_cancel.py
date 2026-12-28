@@ -312,6 +312,16 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(rows[0]["caption"], "cancel this one Testville")
         self.assertEqual(len(self.sfa.returns), before)                     # scanning never touches SFA
 
+    def test_4_return_button_variants(self):
+        for style in ("newtab", "button"):
+            fresh()
+            self.sfa.ret_style = style
+            self._settings()
+            res = BC.run(mode="options")
+            self.assertTrue(res["ok"], (style, res, BC.log_text()))
+            self.assertEqual(BS.settings()["options"]["return_types"], ["Whole Invoice Based", "Item Based"], style)
+        self.sfa.ret_style = "link"
+
     def test_3_reads_options_from_sfa(self):
         fresh()
         self._settings()

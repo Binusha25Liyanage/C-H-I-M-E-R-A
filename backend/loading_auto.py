@@ -22,6 +22,7 @@ import threading
 import time
 from datetime import date, datetime
 
+import automation_store as AS
 import loading_automation as LA
 import loading_create as LC
 import loading_store as LS
@@ -61,6 +62,18 @@ def _wait_free(timeout_s=900):
     return lanes.busy_message("loadings") is None
 
 
+def _wait_lock(live, timeout_s=900):
+    """Waits until nothing holds the loadings lane's lock (another Add loading, a Prepare…). False if still held / stopped."""
+    t0 = time.time()
+    while time.time() - t0 < timeout_s:
+        if live.cancelled():
+            return False
+        if not AS.lock_holder(LC.LOCK_LANE):
+            return True
+        time.sleep(3)
+    return False
+
+
 def add_all(distributor_ids, mode="suggested", after="ask", trigger="manual", job_name="", hold_ids=None):
     """The whole job. Returns {ok, status, message, added, paused, failed, dry}. Runs in the caller's thread."""
     ds_all = {d["id"]: d for d in LS.list_distributors()}
@@ -91,9 +104,14 @@ def add_all(distributor_ids, mode="suggested", after="ask", trigger="manual", jo
             LA.LIVE.lane(i, status="failed", message=why)
             LA.LIVE.log(f"{name}: {why}", level="warn")
             continue
-        LA.LIVE.lane(i, status="running", step="read", started=datetime.now().isoformat(timespec="seconds"))
+        LA.LIVE.lane(i, status="running", step="read", started=time.time())
         LA.LIVE.step(i, "read", "running")
         form = LC.read_form(d["id"])
+        if form.get("status") == "busy":          # another loadings job holds SFA's loadings lane: wait, don't fail them all
+            LA.LIVE.log(f"{name}: {form.get('message')} Waiting up to 15 minutes (Running now › Stop it if it's stuck).",
+                        level="warn")
+            if _wait_lock(LA.LIVE):
+                form = LC.read_form(d["id"])
         if not form.get("ok"):
             why = _explain(form.get("message") or "Couldn't read the Add Loading form.")
             if form.get("need_rep"):
@@ -124,6 +142,8 @@ def add_all(distributor_ids, mode="suggested", after="ask", trigger="manual", jo
         LA.LIVE.lane(i, step="add")
         LA.LIVE.step(i, "add", "running")
         res = LC.create(d["id"], qty)
+        if res.get("status") == "busy" and _wait_lock(LA.LIVE):
+            res = LC.create(d["id"], qty)
         if res.get("dry_run"):
             dry.append(name)
             LA.LIVE.step(i, "add", "done")

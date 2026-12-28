@@ -52,7 +52,7 @@ function ngs(options, onPick) {                       // an ng-select-like dropd
 }
 </script>"""
 
-LIST = HEAD + r"""<h2>VIEW INVOICES</h2>
+LIST = HEAD + r"""<script>const RET_STYLE = '__RET__';</script><h2>VIEW INVOICES</h2>
 <div><label>Date From</label><input type="date" id="df"></div>
 <div><label>Date To</label><input type="date" id="dt"></div>
 <div><label>Invoice Number</label><input type="text" id="inv"></div>
@@ -68,7 +68,9 @@ document.getElementById('search').onclick = () => {
       <th>ROUTE</th><th>CUSTOMER</th><th>NET AMOUNT</th><th>RETURN NOTE AMOUNT</th><th>FINAL NET AMOUNT</th><th>DELIVERY</th><th>ON DELIVERY RETURN</th></tr></thead>
       <tbody>${rows.map(r => `<tr><td><input type="checkbox"></td><td>-</td><td>${r.inv}</td><td>${r.date}</td><td>${r.dist}</td><td>${r.rep}</td>
         <td>${r.territory}</td><td>${r.route}</td><td>${r.customer}</td><td>${r.net}</td><td>${r.ret_amount}</td><td>${r.final}</td><td>Delivered</td>
-        <td>${r.returned ? `<span style="color:#c60">${r.returned}</span>` : `<a href="/it/Invoice_Delivery_Return/invoice/${r.id}"><i class="fa fa-undo">&#8634;</i></a>`}</td></tr>`).join('')
+        <td>${r.returned ? `<span style="color:#c60">${r.returned}</span>` : (RET_STYLE === 'newtab' ? `<button class="btn" onclick="window.open('/it/Invoice_Delivery_Return/invoice/${r.id}', '_blank')"><i class="fa fa-undo"></i></button>`
+          : RET_STYLE === 'button' ? `<span class="pointer" onclick="location.href='/it/Invoice_Delivery_Return/invoice/${r.id}'"><i class="fa fa-undo"></i></span>`
+          : `<a href="/it/Invoice_Delivery_Return/invoice/${r.id}"><i class="fa fa-undo">&#8634;</i></a>`)}</td></tr>`).join('')
         || '<tr><td colspan="14">No data available in table</td></tr>'}</tbody></table>`;
     const q = document.getElementById('q');
     q.oninput = () => document.querySelectorAll('#out tbody tr').forEach(tr => {
@@ -109,10 +111,11 @@ RET_LABEL = {"Whole Invoice Based": "Whole Return", "Item Based": "Partial Retur
 
 
 class FakeInvoiceSFA:
-    def __init__(self, invoices):
+    def __init__(self, invoices, ret_style="link"):
         """invoices: [{id, inv, date (YYYY-MM-DD), territory, customer, net, rep, dist, route}] — made-up only."""
         self.invoices = [dict(i, returned=i.get("returned", ""), ret_amount="0.00", final=i["net"]) for i in invoices]
         self.returns = []
+        self.ret_style = ret_style            # link (<a href>) | newtab (button -> window.open) | button (click handler)
         me = self
 
         class H(BaseHTTPRequestHandler):
@@ -136,7 +139,7 @@ class FakeInvoiceSFA:
                     rows = [i for i in me.invoices if q.get("from", "") <= i["date"] <= q.get("to", "9999")]
                     return self._send(json.dumps({"rows": rows}), "application/json")
                 if u.path == "/it/invoice":
-                    return self._send(LIST)
+                    return self._send(LIST.replace("__RET__", me.ret_style))
                 m = re.match(r"^/it/Invoice_Delivery_Return/invoice/(\d+)$", u.path)
                 if m:
                     inv = next(i for i in me.invoices if i["id"] == int(m[1]))

@@ -41,9 +41,14 @@ _TABLE_JS = r"""
       if (ri >= 0 && c[ri]) {
         retText = norm(c[ri].innerText);
         if (!/[A-Za-z]/.test(retText)) retText = '';          // only an icon (↺): no return yet
-        const icon = c[ri].querySelector('a, button, [role=button], i, svg, img, span[class*=icon], span[class*=fa]');
-        if (icon && !retText) {
-          const btn = icon.closest('a, button, [role=button]') || icon;
+        // the ↺: the visible clickable thing in the cell (a link / button / click handler), else the icon itself
+        const all = [...c[ri].querySelectorAll('a, button, [role=button], [onclick], i, svg, img, span')];
+        const shown = all.filter(e => vis(e) && e.getBoundingClientRect().width > 0);
+        const isBtn = e => e.matches('a, button, [role=button], [onclick]');
+        const pick = shown.find(isBtn) || shown.map(e => e.closest('a, button, [role=button], [onclick]')).find(Boolean)
+                     || shown[0] || all.find(isBtn) || all[0];
+        if (pick && !retText) {
+          const btn = (c[ri].contains(pick.closest('a, button, [role=button], [onclick]')) && pick.closest('a, button, [role=button], [onclick]')) || pick;
           btn.setAttribute('data-chimera-ret', `${token}-${k}`); ret = `${token}-${k}`;
         }
       }
@@ -183,14 +188,69 @@ async def _wait_field(page, label, timeout_s):
 
 
 async def _open_return_page(page, row, st):
-    """Clicks the ↺ under ON DELIVERY RETURN and waits for ADD INVOICE DELIVERY RETURN."""
+    """The ↺ under ON DELIVERY RETURN -> ADD INVOICE DELIVERY RETURN, in this tab. Works whether SFA opens it in the same
+    tab (a link or a click handler) or in a new one (the address is taken and opened here)."""
     if not row.get("ret"):
         raise StepError("open", "The invoice has no delivery return button (↺) in SFA.")
-    await page.locator(f"[data-chimera-ret='{row['ret']}']").first.click()
-    ctrl, _k = await _wait_field(page, "Return Type", max(20, st["timeout_ms"] / 1000))
-    if ctrl is None:
-        raise StepError("open", "Clicked the delivery return button but ADD INVOICE DELIVERY RETURN didn't open.")
-    await SA._settle(page, 4000)
+    btn = page.locator(f"[data-chimera-ret='{row['ret']}']").first
+    href = (await btn.evaluate("e => { const a = e.closest('a'); return a ? (a.href || a.getAttribute('href') || '') : ''; }")) or ""
+    before = page.url
+    if href and not href.startswith("javascript") and not href.endswith("#") and "/Invoice_Delivery_Return/" in href:
+        await SA.goto(page, href, st["timeout_ms"])
+    else:
+        opened = []
+
+        def on_page(pg):
+            opened.append(pg)
+        page.context.on("page", on_page)
+        try:
+            try:
+                await btn.scroll_into_view_if_needed(timeout=3000)
+                await btn.click(timeout=5000)
+            except Exception:
+                await btn.evaluate("e => e.click()")       # an icon with no size: click it the way a script would
+            for _ in range(8):                             # a new tab?
+                if opened:
+                    break
+                await page.wait_for_timeout(250)
+        finally:
+            page.context.remove_listener("page", on_page)
+        if opened:
+            new = opened[0]
+            try:
+                await new.wait_for_load_state("domcontentloaded", timeout=15000)
+            except Exception:
+                pass
+            url = new.url
+            await new.close()
+            if url and url != "about:blank":
+                await SA.goto(page, url, st["timeout_ms"])
+    deadline = time.time() + max(25, st["timeout_ms"] / 1000)
+    while time.time() < deadline:
+        ctrl, _k = await SA._find_field(page, "Return Type")
+        if ctrl is not None:
+            await SA._settle(page, 4000)
+            return
+        await page.wait_for_timeout(500)
+    heading = await page.get_by_text(re.compile(r"add invoice delivery return", re.I)).count()
+    path = ""
+    try:
+        import os as _os
+        from datetime import datetime as _dt
+        d = _os.path.join(_os.path.expanduser("~"), "Chimera", "screenshots", "bill_cancel")
+        _os.makedirs(d, exist_ok=True)
+        path = _os.path.join(d, f"{_dt.now():%Y%m%d_%H%M%S}_return_page.png")
+        await page.screenshot(path=path, full_page=True)
+    except Exception:
+        path = ""
+    where = page.url
+    if heading:
+        why = "ADD INVOICE DELIVERY RETURN opened, but Chimera couldn't find its Return Type box"
+    elif where == before:
+        why = "Clicked the delivery return button (↺) but SFA stayed on View Invoices"
+    else:
+        why = f"Clicked the delivery return button (↺) but SFA went to {where} instead of ADD INVOICE DELIVERY RETURN"
+    raise StepError("open", why + (f". Screenshot: {path}" if path else "") + " — send it to support.")
 
 
 async def _answer(page, timeout_s, log):

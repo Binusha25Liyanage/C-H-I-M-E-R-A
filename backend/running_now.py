@@ -14,6 +14,9 @@ The "Running now" screen: every Chimera process in one place, live.
 Read only, except stop(pid), which stops one process immediately.
 """
 
+import json
+import os
+import time
 from datetime import datetime, timedelta
 
 import automation_store as AS
@@ -161,11 +164,141 @@ def queued():
     return out
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Jobs running in the background Chimera (the scheduled runner that works while this window is closed — another
+# process). This window can't reach their live state, but it can see their lock (which lane, what, since when, the
+# process) and ask them to stop: a flag file the run checks at its next safe point. Force stop ends that process.
+# ---------------------------------------------------------------------------------------------------------------------
+def _sources(lane):
+    import importlib
+    import lanes
+    out = []
+    for m in lanes.LANE_MODULES.get(lane, ()):
+        try:
+            src = importlib.import_module(m).LIVE.source
+            if src and src not in out:
+                out.append(src)
+        except Exception:
+            pass
+    return out
+
+
+def _req_path(pid, lane):
+    import sfa_automation as SA
+    return os.path.join(SA.STOP_DIR, f"{pid}_lane_{lane}.json")
+
+
+def background():
+    import lanes
+    out = []
+    for info in AS.lock_holders():
+        try:
+            pid = int(info.get("pid") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not AS.pid_alive(pid):
+            continue
+        lane = info.get("lane") or "reports"
+        here = pid == os.getpid()
+        if here and (lanes.lane_active(lane) or time.time() - float(info.get("since") or time.time()) < 20):
+            continue                      # shown as a normal running process (with its own Stop)
+        asked = None
+        try:
+            with open(_req_path(pid, lane)) as f:
+                asked = json.load(f).get("at")
+        except Exception:
+            pass
+        since = info.get("since")
+        out.append({"lane": lane, "label": lanes.LABELS.get(lane, lane).replace("a ", "", 1).replace("an ", "", 1),
+                    "owner": info.get("owner") or "", "pid": pid, "where": "here" if here else "background",
+                    "since": datetime.fromtimestamp(float(since)).isoformat(timespec="seconds") if since else "",
+                    "elapsed": int(time.time() - float(since)) if since else None,
+                    "stop_asked": datetime.fromtimestamp(asked).isoformat(timespec="seconds") if asked else "",
+                    "stop_asked_ago": int(time.time() - asked) if asked else None})
+    return out
+
+
+def stop_background(lane, force=False):
+    """Stop: asks the background Chimera's run in that lane to stop at its next safe point (between distributors,
+    reports, invoices…). Force: ends that background Chimera process and frees the lane (for a run that doesn't stop)."""
+    import sfa_automation as SA
+    held = next((b for b in background() if b["lane"] == lane), None)
+    if not held:
+        return {"ok": False, "message": "That job isn't running in the background any more."}
+    pid = held["pid"]
+    if held["where"] == "here":           # a job in this window that Running now can't show (e.g. one Add loading)
+        import importlib
+        import lanes
+        for m in lanes.LANE_MODULES.get(lane, ()):
+            try:
+                importlib.import_module(m).force_stop()
+            except Exception:
+                pass
+        for _ in range(16):
+            if not any(b["lane"] == lane for b in background()) or not AS.lock_holder(lane):
+                break
+            time.sleep(0.5)
+        still = AS.lock_holder(lane)
+        if still and int(still.get("pid") or 0) == pid:
+            AS.release_lock(lane=lane)    # nothing answered: free the lane so other jobs can run
+        return {"ok": True, "message": f"Stopped “{held['owner']}” and freed {held['label']}. If it was in the middle of "
+                                       "saving in SFA, check it there."}
+    if not force:
+        os.makedirs(SA.STOP_DIR, exist_ok=True)
+        for src in _sources(lane):
+            with open(SA.stop_flag(pid, src), "w") as f:
+                f.write(str(time.time()))
+        with open(_req_path(pid, lane), "w") as f:
+            json.dump({"at": time.time()}, f)
+        return {"ok": True, "message": f"Asked the background Chimera to stop “{held['owner']}”. It stops at its next safe "
+                                       "point (usually within a minute) — whatever it finished is kept."}
+    ok = _kill(pid)
+    for src in _sources(lane):
+        try:
+            os.remove(SA.stop_flag(pid, src))
+        except OSError:
+            pass
+    try:
+        os.remove(_req_path(pid, lane))
+    except OSError:
+        pass
+    if ok or not AS.pid_alive(pid):
+        AS.release_lock(lane=lane)
+        return {"ok": True, "message": f"Ended the background Chimera (process {pid}) and freed {held['label']}. Anything it "
+                                       "was doing at that moment didn't finish — check it in SFA."}
+    return {"ok": False, "message": f"Windows didn't let Chimera end process {pid}. Open Task Manager › Details, find "
+                                    f"python / pythonw with PID {pid} and end it."}
+
+
+def _kill(pid):
+    try:
+        if os.name == "nt":
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            h = k32.OpenProcess(0x0001, False, pid)            # PROCESS_TERMINATE
+            if not h:
+                return False
+            try:
+                return bool(k32.TerminateProcess(h, 1))
+            finally:
+                k32.CloseHandle(h)
+        import signal
+        os.kill(pid, signal.SIGTERM)
+        return True
+    except Exception:
+        return False
+
+
 def overview():
     s = AS.get_automation_settings()
     procs = running()
+    try:
+        bg = background()
+    except Exception:
+        bg = []
     return {"now": datetime.now().isoformat(timespec="seconds"), "paused": s.get("paused") == "1",
-            "running": procs, "active_count": sum(1 for p in procs if p["active"]),
+            "running": procs, "active_count": sum(1 for p in procs if p["active"]) + len(bg),
+            "background": bg,
             "queued": queued(),
             "coming_up": coming_up(), "just_ended": just_ended()}
 

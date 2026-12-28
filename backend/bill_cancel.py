@@ -232,7 +232,9 @@ def read_new(st, log, ids=None):
         except IP.ReadError as e:
             msg = str(e)
             if "API key" in msg or "refused the" in msg:
-                BS.update(r["id"], status="unreadable", reason=msg)
+                BS.update(r["id"], status="unreadable",
+                          reason=("No photo reader key — look at the photo and type the invoice number." if "API key yet" in msg
+                                  else msg))
             else:
                 BS.update(r["id"], reason=f"Couldn't read it yet: {msg}")
             log(f"Photo from {r['sender'] or r['chat']} {r['msg_time']}: {msg}", "warn")

@@ -500,10 +500,10 @@ function renderLdMonitor(s) {
   const phase = { logging_in: "Logging in to SFA…", preparing: "Reading pending loadings…", confirming: "Confirming approved loadings…",
                   syncing: "Reading the distributor list from SFA…", done: "Finished" }[s.phase] || "Starting…";
   el.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;">
-      <div><b>${esc(phase)}</b> <span class="hint">· ${{ confirm: "confirm", sync: "distributor list (read only)" }[s.kind] || "prepare (read only)"} · ${esc(s.trigger || "")}${s.run_id ? ` · run #${s.run_id}` : ""}</span></div>
+      <div><b>${esc(phase)}</b> <span class="hint">· ${{ confirm: "confirm", sync: "distributor list (read only)", auto_add: "adding loadings", add: "adding a loading" }[s.kind] || "prepare (read only)"} · ${esc(s.trigger || "")}${s.run_id ? ` · run #${s.run_id}` : ""}</span></div>
       <div>${s.result ? chip({ done: "success", failed: "failed", cancelled: "cancelled", busy: "busy" }[s.result.status] || s.result.status) : ""}</div></div>
     <div class="progress"><div style="width:${s.active ? Math.min(99, Math.round(100 * done / total)) : 100}%"></div></div>
-    ${s.result && s.result.message ? `<div class="${s.result.ok ? "ok-box" : "problem-box"}">${esc(s.result.message)}${/already in progress/i.test(s.result.message) ? ` <button class="btn-stop btn-small" onclick="openStopNow()">&#9632; Stop it now</button>` : ""}</div>` : ""}
+    ${s.result && s.result.message ? `<div class="${s.result.ok ? "ok-box" : "problem-box"}">${esc(s.result.message)}${/already in progress|still running/i.test(s.result.message) ? ` <button class="btn-stop btn-small" onclick="closeModal(); switchView('running')">&#9632; See it in Running now</button>` : ""}</div>` : ""}
     <div class="lanes">${lanes.map(l => ldLaneHtml(l, steps, s.kind)).join("")}</div>
     <div class="section-title">Log <button class="btn-outline btn-small" id="ldm-copy">Copy log</button></div>
     <div class="log-box">${(s.log || []).slice(-150).map(x => `<div class="lv-${x.level}">${esc(x.t)} ${x.lane ? `<span class="who">[${esc(x.lane)}]</span> ` : ""}${esc(x.msg)}</div>`).join("")}</div>`;
@@ -737,7 +737,9 @@ function alQtyStep() {
       <td><input type="number" class="al-q" data-i="${i}" min="0" max="${p.stock}" step="1" value="${p.qty}"></td><td class="al-amt" data-i="${i}"></td></tr>`).join("")}
       <tr class="ap-total"><td colspan="6"><b>Total</b></td><td><b id="al-tq"></b></td><td><b id="al-ta"></b></td></tr></tbody></table>
     <div id="al-err"></div>`,
-    footer: `<button class="btn-outline" id="al-back2">Back</button><button class="btn-primary" id="al-go">${AL.dry ? "Dry run: fill SFA's page" : "Create loading in SFA"}</button>` });
+    footer: `<button class="btn-outline" id="al-back2">Back</button>
+      <button class="btn-outline" id="al-go">${AL.dry ? "Dry run: fill SFA's page…" : "Create loading in SFA…"}</button>
+      <button class="btn-primary" id="al-now" title="Skips the summary and the check box — Chimera starts straight away with these quantities">${AL.dry ? "Fill it now (no more questions)" : "Create it now (no more questions)"}</button>` });
   const recalc = () => {
     let tq = 0, ta = 0; const bad = [];
     document.querySelectorAll(".al-q").forEach(inp => {
@@ -751,6 +753,7 @@ function alQtyStep() {
     document.getElementById("al-err").innerHTML = bad.length ? `<div class="problem-box">More than the available stock (or not a number): ${esc(bad.join(", "))}</div>`
       : tq <= 0 ? `<div class="problem-box">Enter at least one quantity.</div>` : "";
     document.getElementById("al-go").disabled = !!bad.length || tq <= 0;
+    document.getElementById("al-now").disabled = !!bad.length || tq <= 0;
     return { tq, ta };
   };
   document.querySelector(".al-table").addEventListener("input", recalc);
@@ -765,6 +768,7 @@ function alQtyStep() {
   document.getElementById("al-none").onclick = () => { document.querySelectorAll(".al-q").forEach(i => { i.value = 0; }); recalc(); said(""); };
   document.getElementById("al-back2").onclick = () => alFieldsStep();
   document.getElementById("al-go").onclick = () => alConfirm(recalc());
+  document.getElementById("al-now").onclick = () => { const t = recalc(); if (t.tq > 0 && !document.getElementById("al-now").disabled) alCreate(); };
   recalc();
 }
 

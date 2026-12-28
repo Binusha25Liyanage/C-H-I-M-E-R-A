@@ -149,6 +149,14 @@ class StepError(Exception):
 # ===========================================================================
 # Live state (read by the UI every second)
 # ===========================================================================
+STOP_DIR = os.path.join(os.path.expanduser("~"), "Chimera", "data", "stop_requests")
+
+
+def stop_flag(pid, source):
+    """The file the Chimera window writes to stop one process's run in the background Chimera (pid)."""
+    return os.path.join(STOP_DIR, f"{pid}_{source}.flag")
+
+
 class LiveState:
     def __init__(self, source=None):
         self._lock = threading.Lock()
@@ -157,7 +165,33 @@ class LiveState:
         self._pause = threading.Event()
         self.source = source            # reports | loadings | itinerary | outlets — for Windows notifications
 
+    def _remote_stop(self):
+        """A Stop pressed in the Chimera window for this run while it runs in the background Chimera (another process):
+        the window leaves a flag file; this run sees it at its next safe point."""
+        if not self.source or self._cancel.is_set():
+            return
+        now = time.time()
+        if now - getattr(self, "_rs_at", 0) < 2:
+            return
+        self._rs_at = now
+        p = stop_flag(os.getpid(), self.source)
+        if not os.path.exists(p):
+            return
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+        if self._s.get("active"):
+            self._pause.clear()
+            self._cancel.set()
+            self.log("Stopped from the Chimera window (Running now › Stop).", level="warn")
+
     def reset(self, **kw):
+        if self.source:                  # an old stop request isn't meant for this new run
+            try:
+                os.remove(stop_flag(os.getpid(), self.source))
+            except OSError:
+                pass
         with self._lock:
             self._cancel.clear()
             self._pause.clear()
@@ -205,7 +239,13 @@ class LiveState:
             s = json.loads(json.dumps(self._s, default=str))
         for lane in s.get("lanes", []):
             if lane.get("started") and lane.get("status") in ("running", "retrying"):
-                lane["elapsed"] = round(time.time() - lane["started"])
+                st = lane["started"]
+                try:                      # seconds (time.time()) — or an ISO time from older callers
+                    st = float(st) if not isinstance(st, str) or st.replace(".", "", 1).isdigit() else \
+                        datetime.fromisoformat(st).timestamp()
+                    lane["elapsed"] = round(time.time() - st)
+                except (TypeError, ValueError):
+                    pass
         return s
 
     def cancel(self):
@@ -214,6 +254,7 @@ class LiveState:
         self.log("Cancel requested — stopping after the current step.", level="warn")
 
     def cancelled(self):
+        self._remote_stop()
         return self._cancel.is_set()
 
     # ---- Pause / Resume -----------------------------------------------------------------------------
@@ -245,6 +286,7 @@ class LiveState:
 
     async def checkpoint(self):
         """A safe point: waits here while paused. Returns True if the run was stopped (same as cancelled())."""
+        self._remote_stop()
         if not self._pause.is_set():
             return self._cancel.is_set()
         import asyncio as _aio

@@ -98,8 +98,9 @@ function renderBcBanner() {
   if (BC.loadErr) out.push(bcErrBox(BC.loadErr));
   if (!s.chats.length) out.push(`<div class="problem-box">No WhatsApp groups are set yet — add them in <button class="link-btn" data-bc-tab="setup">Setup</button>.</div>`);
   if (!d.wa.profile_exists) out.push(`<div class="problem-box">WhatsApp isn't linked yet — link it in <button class="link-btn" data-bc-goto="whatsapp">WhatsApp Delivery</button>.</div>`);
-  if (!d.reader.key.set) out.push(`<div class="problem-box">Add your <b>${esc(d.reader.name)} API key</b> (Itinerary Update › Settings) — it reads the invoice photos.
-      <button class="link-btn" data-bc-goto="itinerary-update">Open</button></div>`);
+  if (!d.reader.key.set) out.push(`<div class="banner-info" style="margin-bottom:12px;"><b>No photo reader key yet</b> — Bill Cancellation still works, but Chimera
+      can't read the invoice numbers by itself: every invoice photo waits in “Type it” for you to type its number. To have them read automatically,
+      add a <b>${esc(d.reader.name)} API key</b> (or a free Gemini key) in Itinerary Update › Settings. <button class="link-btn" data-bc-goto="itinerary-update">Open</button></div>`);
   if (c.needs_you) {
     const ap = d.requests.filter(r => r.status === "approval").length, un = d.requests.filter(r => r.status === "unreadable").length;
     out.push(`<div class="bc-warn"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.5"/></svg>

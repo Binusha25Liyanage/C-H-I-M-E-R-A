@@ -1730,6 +1730,11 @@ class Api:
         import running_now
         return running_now.stop(pid)
 
+    def stop_background_job(self, lane, force=False):
+        """Stops a job the background Chimera (the scheduled runner) is doing: asks it, or (force) ends that process."""
+        import running_now
+        return running_now.stop_background(lane, bool(force))
+
     def pause_process(self, pid):
         """Pauses one running process at its next safe point."""
         import running_now
