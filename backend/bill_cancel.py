@@ -598,7 +598,7 @@ def run(mode="auto", trigger="manual", day=None, chats=None, ids=None, headless=
     sfa_headless = False if show else st["headless"]
     wa_headless = False if show else st["wa_headless"]
     chats = [c for c in (chats if chats is not None else st["chats"]) if c]
-    if mode in ("auto", "scan") and not chats:
+    if mode in ("auto", "scan", "browse") and not chats:
         msg = "No WhatsApp groups are set — add them in Bill Cancellation › Setup."
         LIVE.reset(kind=mode, trigger=trigger)
         LIVE.set(active=False, phase="done", result={"ok": False, "status": "failed", "message": msg})
@@ -618,6 +618,8 @@ def run(mode="auto", trigger="manual", day=None, chats=None, ids=None, headless=
         if mode == "options":
             res = _options(st, sfa_headless)
             return _finish(rid, "done", res, needs_sfa)
+        if mode == "browse":
+            return _finish(rid, *_browse(st, day, chats), needs_sfa)
         if mode in ("auto", "scan"):
             LIVE.set(lanes=[_lane("WhatsApp · find requests", ["read", "photos"])], phase="whatsapp")
             LIVE.lane(0, status="running", started=time.time())
@@ -661,6 +663,35 @@ def run(mode="auto", trigger="manual", day=None, chats=None, ids=None, headless=
         if LIVE.cancelled():
             return _finish(rid, "cancelled", "Stopped by you.", needs_sfa)
         return _finish(rid, "failed", f"Unexpected error: {type(e).__name__}: {e}", needs_sfa)
+
+
+def _browse(st, day, chats):
+    """'I'll look myself': WhatsApp opens (always visible) on the first group at the day, Chimera's box collects the
+    numbers you type. -> (status, message)"""
+    LIVE.set(lanes=[_lane(f"WhatsApp · you look ({day})", ["open", "you"])], phase="whatsapp")
+    LIVE.lane(0, status="running", started=time.time())
+    LIVE.step(0, "open", "active")
+
+    async def fn(page):
+        LIVE.step(0, "open", "done")
+        LIVE.step(0, "you", "active")
+        return await BW.browse(page, day, chats, lambda m, lv="info": _log(m, lv, "WhatsApp"), LIVE.cancelled)
+    res = _wa(fn, False)
+    if res.get("stopped"):
+        raise Cancelled()
+    if not res.get("done"):
+        LIVE.step(0, "you", "skipped")
+        LIVE.lane(0, status="done", message="Closed without sending numbers.")
+        return "done", "Closed WhatsApp — no numbers were sent." if not res.get("timeout") else \
+            "Nothing was sent within an hour, so WhatsApp was closed."
+    ids, problems = BS.add_browsed(res["entries"], day)
+    LIVE.step(0, "you", "done")
+    LIVE.lane(0, status="done", message=f"{len(ids)} number(s) received.")
+    msg = f"{len(ids)} invoice number(s) from WhatsApp are ready — tick them and press Cancel selected invoices."
+    if problems:
+        msg += " Not added: " + "; ".join(problems) + "."
+    LIVE.set(browse_ids=ids)
+    return "done", msg
 
 
 def _summary_text(s, dry):

@@ -1447,3 +1447,5 @@ html.is-scrolling { scrollbar-color: rgba(60, 60, 67, .45) transparent; }
 .bc-grid input.bc-phone { flex: 0 1 170px; width: 170px !important; }
 .bc-savebar { display: flex; align-items: center; gap: 14px; }
 .bc-grid label > span[id$="-box"] { display: block; }
+.bc-how { flex: 1 1 100%; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; border-top: 1px solid #e6e6e8; padding-top: 10px; }
+.bc-how > .hint { flex: 1 1 320px; }

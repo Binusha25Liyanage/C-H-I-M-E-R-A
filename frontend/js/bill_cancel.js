@@ -402,7 +402,8 @@ async function bcUnreadDraw() {
 function bcFind(day) {
   if (!bcReady()) return;
   const s = BC.data.settings;
-  BC.find = { day: day || BC.data.today, scope: "selected", chosen: new Set(s.chats.slice(0, 1)), q: "", data: null, sel: new Set(), view: null, live: false };
+  BC.find = { day: day || BC.data.today, scope: "selected", chosen: new Set(s.chats.slice(0, 1)), q: "", data: null, sel: new Set(), view: null, live: false,
+              how: "auto", show: bcShow() };
   bcFindDraw();
   loadBillCancel();
 }
@@ -411,7 +412,8 @@ function bcFindGroups() {
   const F = BC.find, s = BC.data.settings;
   const all = [...new Set([...s.chats, ...(BC.data.wa.chats || [])])];
   const q = F.q.trim().toLowerCase();
-  const shown = all.filter(c => !q || c.toLowerCase().includes(q)).slice(0, 40);
+  // no search typed: just your watched groups (and what you picked); typing searches all your WhatsApp chats
+  const shown = q ? all.filter(c => c.toLowerCase().includes(q)).slice(0, 40) : s.chats.slice();
   [...F.chosen].forEach(c => { if (!shown.includes(c)) shown.unshift(c); });
   return shown;
 }
@@ -429,9 +431,17 @@ function bcFindDraw() {
         ${F.scope === "selected" ? `<input id="bcf-q" placeholder="Search WhatsApp groups…" value="${esc(F.q)}">
           <div class="bc-chips" id="bcf-groups">${groups.map(c => `<label class="bc-pick ${F.chosen.has(c) ? "on" : ""}"><input type="checkbox" data-bcf-g="${esc(c)}" ${F.chosen.has(c) ? "checked" : ""}> ${esc(c)}</label>`).join("")
             || '<span class="hint">No group matches — load your chats in WhatsApp Delivery first, or type the exact name and press Enter.</span>'}</div>
-          <span class="hint">Pick one group or tick several.</span>` : `<div class="hint">${s.chats.map(esc).join(", ") || "No watched groups yet — add them in Setup."}</div>`}
+          <span class="hint">Pick one group or tick several. Showing your watched groups — type to search all your WhatsApp chats.</span>` : `<div class="hint">${s.chats.map(esc).join(", ") || "No watched groups yet — add them in Setup."}</div>`}
       </fieldset>
-      <button class="btn-primary" id="bcf-search">Search WhatsApp</button>
+      <div class="bc-how">
+        <div class="bc-seg"><label class="${F.how === "auto" ? "on" : ""}"><input type="radio" name="bcf-how" value="auto" ${F.how === "auto" ? "checked" : ""}> Chimera reads the chat</label>
+          <label class="${F.how === "self" ? "on" : ""}"><input type="radio" name="bcf-how" value="self" ${F.how === "self" ? "checked" : ""}> I'll look myself in WhatsApp</label></div>
+        <span class="hint">${F.how === "auto" ? "Chimera scrolls the day, saves the invoice photos and lists them below."
+          : "Chimera opens the first group at this day in a WhatsApp window and stops there. Scroll, open photos and type the numbers in Chimera's box inside WhatsApp; press Done there and they appear below."}</span>
+        <div style="display:flex;gap:10px;align-items:center;justify-content:flex-end;flex-wrap:wrap;">
+          ${F.how === "auto" ? `<label class="ds-show"><input type="checkbox" id="bcf-show" ${F.show ? "checked" : ""}> Show the browser</label>` : ""}
+          <button class="btn-primary" id="bcf-search">${F.how === "auto" ? "Search WhatsApp" : "Open WhatsApp at this day"}</button></div>
+      </div>
     </div>
     <div id="bcf-live"></div>
     <div class="bc-find-body"><div class="bc-find-main" id="bcf-main"><p class="hint">Press <b>Search WhatsApp</b> to read the day's messages.</p></div>
@@ -447,6 +457,8 @@ function bcFindDraw() {
   }
   bcFindWireGroups();
   document.getElementById("bcf-search").onclick = bcFindSearch;
+  document.querySelectorAll("input[name=bcf-how]").forEach(r => r.onchange = () => { F.how = r.value; bcFindDraw(); });
+  const sh = document.getElementById("bcf-show"); if (sh) sh.onchange = () => { F.show = sh.checked; };
   document.getElementById("bcf-go").onclick = bcFindGo;
   if (F.data) bcFindRender(); else bcFindLoad();
 }
@@ -474,19 +486,25 @@ function bcFindChats() {
 async function bcFindSearch() {
   const F = BC.find, chats = bcFindChats();
   if (!chats.length) { document.getElementById("bcf-main").innerHTML = '<p class="error">Pick at least one group.</p>'; return; }
-  const r = await API().start_bill_cancel("scan", null, F.day, chats, bcShow());
+  const self = F.how === "self";
+  const r = await API().start_bill_cancel(self ? "browse" : "scan", null, F.day, chats, self ? true : !!F.show);
   if (!r.ok) { document.getElementById("bcf-main").innerHTML = `<p class="error">${esc(r.message)}</p>`; return; }
-  F.live = true; BC.waitScan = true; F.data = null;
-  document.getElementById("bcf-main").innerHTML = '<p class="hint"><span class="spinner"></span> Reading WhatsApp…</p>';
+  F.live = true; BC.waitScan = true; F.data = null; F.selectNew = self;
+  document.getElementById("bcf-main").innerHTML = self
+    ? `<div class="banner-info"><span class="spinner"></span> Opening WhatsApp at ${esc(F.day)}… When it's open, type the invoice numbers in <b>Chimera's box</b>
+        inside the WhatsApp window (top right — drag it by its red bar). <b>Pick photo</b> links a number to its message so Chimera can react to it.
+        Press <b>Done</b> there and the numbers appear here.</div>`
+    : '<p class="hint"><span class="spinner"></span> Reading WhatsApp…</p>';
   setTimeout(loadBillCancel, 600);
 }
 
 function bcFindLive() {
   const F = BC.find, s = BC.data.live || {}, el = document.getElementById("bcf-live"); if (!el) return;
-  if (s.kind !== "scan") { el.innerHTML = ""; return; }
+  if (s.kind !== "scan" && s.kind !== "browse") { el.innerHTML = ""; return; }
   const last = (s.log || []).slice(-1)[0];
   el.innerHTML = s.active ? `<div class="banner-info"><span class="spinner"></span> ${esc(last ? last.msg : "Opening WhatsApp…")}
-      <button class="link-btn" id="bcf-stop">Stop</button></div>` : (s.result && !s.result.ok ? `<div class="problem-box">${esc(s.result.message)}</div>` : "");
+      <button class="link-btn" id="bcf-stop">${s.kind === "browse" ? "Close WhatsApp" : "Stop"}</button></div>`
+    : (s.result ? `<div class="${s.result.ok ? "ok-box" : "problem-box"}">${esc(s.result.message)}</div>` : "");
   const st = document.getElementById("bcf-stop"); if (st) st.onclick = () => API().stop_bill_cancel();
   if (!s.active) F.live = false;
 }
@@ -498,6 +516,7 @@ async function bcFindLoad() {
   if (!r.ok || !BC.find) return;
   F.data = r;
   F.sel = new Set(r.requests.filter(x => ["ready", "approved", "failed", "dry_run", "not_in_sfa"].includes(x.status) && x.invoice_no).map(x => x.id));
+  if (F.selectNew) { const got = (BC.data.live || {}).browse_ids || []; if (got.length) F.sel = new Set(got); F.selectNew = false; }
   if (!F.view || !r.chats.includes(F.view)) F.view = r.chats[0] || null;
   bcFindRender();
 }

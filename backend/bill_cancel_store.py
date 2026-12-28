@@ -370,7 +370,7 @@ def for_day(day, chats=None, include_photos=False):
     out = query("msg_date=?", (day,), order="msg_time, id")
     if chats:
         cs = {c.lower() for c in chats}
-        out = [r for r in out if r["chat"].lower() in cs or r["source"] == "typed"]
+        out = [r for r in out if r["chat"].lower() in cs or r["source"] in ("typed", "browse")]
     if not include_photos:
         out = [r for r in out if r["status"] != "not_invoice"]
     return out
@@ -581,3 +581,58 @@ def mark_interrupted():
 
 def days_ago(n):
     return (date.today() - timedelta(days=n)).isoformat()
+
+
+def add_browsed(entries, day):
+    """The numbers you typed in Chimera's box inside WhatsApp ("I'll look myself"). An entry linked to a photo becomes
+    that photo's request (Chimera reacts to it after cancelling). -> (ids, problems)"""
+    ids, problems = [], []
+    for e in entries or []:
+        raw = (e.get("inv") or "").strip()
+        if not raw:
+            continue
+        inv = norm_invoice(raw)
+        if not inv:
+            problems.append(f"{raw}: not a whole invoice number")
+            continue
+        dup = [x for x in by_invoice(inv) if x["status"] not in ("not_invoice", "skipped")]
+        if dup and dup[0]["status"] in ("cancelled", "already"):
+            problems.append(f"{inv}: already cancelled")
+            continue
+        terr = (e.get("terr") or "").strip()
+        data_id, chat = (e.get("data_id") or "").strip(), (e.get("chat") or "").strip()
+        if dup:                                  # on the list already: approve it (and link the photo if it had none)
+            r = dup[0]
+            kw = {"status": "approved", "approved": 1, "reason": "Typed by you in WhatsApp."}
+            if terr:
+                kw["territory_text"] = terr
+            if data_id and not r["data_id"]:
+                kw.update(data_id=data_id, chat=chat or r["chat"])
+            update(r["id"], **kw)
+            ids.append(r["id"])
+            continue
+        if data_id:
+            key = f"{chat}|{data_id}"
+            old = by_key(key)
+            if old:
+                update(old["id"], invoice_no=inv, status="approved", approved=1, territory_text=terr or old["territory_text"],
+                       reason="Number typed by you in WhatsApp.")
+                ids.append(old["id"])
+                continue
+            pre_t, pre_d, pre_who = "", None, ""
+            try:
+                import bill_cancel_wa as BW
+                pre_t, pre_d, pre_who = BW.parse_pre(e.get("pre", ""))
+            except Exception:
+                pass
+            ids.append(add({"msg_key": key, "chat": chat, "data_id": data_id, "msg_date": day,
+                            "msg_time": pre_t or (e.get("time") or "")[:5], "sender": e.get("sender") or pre_who,
+                            "source": "browse", "invoice_no": inv, "invoice_read": inv, "territory_text": terr,
+                            "status": "approved", "approved": 1, "reason": "Number typed by you in WhatsApp."}))
+        else:
+            ok, msg, rid = add_typed(inv, day, terr, chat=chat)
+            if ok and rid:
+                ids.append(rid)
+            else:
+                problems.append(f"{inv}: {msg}")
+    return ids, problems

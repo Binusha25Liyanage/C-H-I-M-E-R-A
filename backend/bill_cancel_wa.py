@@ -554,3 +554,177 @@ async def reply(page, row, text):
     await page.wait_for_timeout(400)
     await WS._send_text(page, text, what="The reply")
     return True
+
+
+# ---------------------------------------------------------------------------
+# "I'll look myself": Chimera opens the group at the day and hands over. A floating Chimera box inside WhatsApp
+# collects the invoice numbers you type (each optionally linked to its photo, so Chimera can react to it later);
+# Done sends them back to Chimera's Find pop-up.
+# ---------------------------------------------------------------------------
+async def goto_day(page, chat, day, today=None, max_scrolls=80):
+    """Opens the chat and scrolls up until the day's first message is at the top. -> True if the day has messages."""
+    today = today or date.today()
+    want = date.fromisoformat(day)
+    await WS._reset_screen(page)
+    await WS._open_chat(page, chat)
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(800)
+    await _scroll(page, "bottom")
+    await page.wait_for_timeout(600)
+    still = 0
+    for _n in range(max_scrolls):
+        msgs = assign_dates((await _rows(page))["rows"], today)
+        first = next((m for m in msgs if m["day"]), None)
+        if first and date.fromisoformat(first["day"]) < want:
+            break
+        sc = await _scroll(page, -1.0)
+        await page.wait_for_timeout(700)
+        if not sc or not sc["moved"]:
+            still += 1
+            if still >= 4:
+                break
+            await page.wait_for_timeout(900)
+        else:
+            still = 0
+    msgs = assign_dates((await _rows(page))["rows"], today)
+    first = next((m for m in msgs if m.get("day") == day), None)
+    if not first:
+        return False
+    await page.evaluate("(t) => { const b = document.querySelector(`[data-chimera-b='${t}']`); "
+                        "if (b) b.scrollIntoView({block: 'start'}); }", first["bubble"])
+    return True
+
+
+PANEL_JS = r"""
+([day, chats, cur, saved, note]) => {
+  // Chimera's floating box inside WhatsApp Web. State lives in window.__chimera (read by Chimera every second).
+  const S = window.__chimera = window.__chimera || {entries: saved && saved.length ? saved : [{inv: '', terr: ''}], done: false,
+                                                   cancel: false, cmd: null, pick: null};
+  let box = document.getElementById('chimera-panel');
+  if (box) box.remove();
+  box = document.createElement('div'); box.id = 'chimera-panel';
+  box.style.cssText = 'position:fixed;top:70px;right:24px;width:360px;max-height:80vh;display:flex;flex-direction:column;z-index:99999;' +
+    'background:#fff;color:#1c1c1c;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.35);font:14px "Segoe UI",system-ui,sans-serif;';
+  document.body.appendChild(box);
+  const RE = /^INV(\/\d{1,10}){3,7}$/;
+  const clean = s => (s || '').replace(/\s+/g, '').toUpperCase().replace(/\\/g, '/');
+  const esc = s => String(s || '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+  function draw() {
+    const ok = S.entries.filter(e => RE.test(clean(e.inv))).length;
+    box.innerHTML = `
+      <div data-drag style="background:#B5121B;color:#fff;padding:10px 14px;border-radius:12px 12px 0 0;cursor:move;display:flex;justify-content:space-between;align-items:center;">
+        <b>Chimera · invoices to cancel</b><span style="font-size:12px;opacity:.9;">${esc(day)}</span></div>
+      <div style="padding:10px 14px;display:flex;flex-direction:column;gap:8px;overflow-y:auto;">
+        <div style="font-size:12.5px;color:#555;line-height:1.45;">Scroll the chat, click a photo to open it (Esc closes it), and type each invoice number here.
+          <b>Pick photo</b> links a number to its message, so Chimera can react to it after cancelling.</div>
+        ${note ? `<div style="font-size:12.5px;background:#fff6e5;color:#6b4a00;border-radius:6px;padding:6px 8px;">${esc(note)}</div>` : ''}
+        ${chats.length > 1 ? `<div style="display:flex;gap:6px;align-items:center;font-size:12.5px;">Group
+          <select data-chat style="flex:1;padding:5px;border:1px solid #ccc;border-radius:6px;">${chats.map(c => `<option ${c === cur ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+          <button data-go style="padding:5px 8px;border:1px solid #B5121B;color:#B5121B;background:#fff;border-radius:6px;cursor:pointer;">Go to ${esc(day)}</button></div>` : ''}
+        ${S.entries.map((e, i) => { const bad = e.inv && !RE.test(clean(e.inv));
+          return `<div style="border:1px solid #e3e3e6;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px;">
+            <div style="display:flex;gap:6px;"><input data-inv="${i}" value="${esc(e.inv)}" placeholder="INV/1000/…" style="flex:1;padding:7px;border:1px solid ${bad ? '#B5121B' : '#ccc'};border-radius:6px;font-family:Consolas,monospace;">
+              <button data-del="${i}" title="Remove" style="border:none;background:#eee;border-radius:6px;width:30px;cursor:pointer;">×</button></div>
+            <div style="display:flex;gap:6px;"><input data-terr="${i}" value="${esc(e.terr)}" placeholder="Territory (optional)" style="flex:1;padding:6px;border:1px solid #ccc;border-radius:6px;">
+              <button data-pick="${i}" style="padding:5px 8px;border:1px solid ${S.pick === i ? '#B5121B' : '#ccc'};background:${S.pick === i ? '#fdeaea' : '#fff'};border-radius:6px;cursor:pointer;white-space:nowrap;">
+                ${S.pick === i ? 'Click the photo…' : e.data_id ? 'Photo ✓' : 'Pick photo'}</button></div>
+            ${e.data_id ? `<div style="font-size:11.5px;color:#555;">Linked: ${esc(e.chat)} · ${esc(e.sender || '')} ${esc(e.time || '')}</div>` : ''}
+            ${bad ? `<div style="font-size:11.5px;color:#B5121B;">Type the whole number, like INV/1000/496/80/495/001238</div>` : ''}</div>`; }).join('')}
+        <button data-add style="padding:7px;border:1px dashed #B5121B;color:#B5121B;background:#fff;border-radius:6px;cursor:pointer;">+ Add another number</button>
+      </div>
+      <div style="padding:10px 14px;border-top:1px solid #eee;display:flex;gap:8px;justify-content:flex-end;">
+        <button data-cancel style="padding:8px 12px;border:1px solid #ccc;background:#fff;border-radius:6px;cursor:pointer;">Cancel</button>
+        <button data-done ${ok ? '' : 'disabled'} style="padding:8px 12px;border:none;background:${ok ? '#B5121B' : '#e8a3a7'};color:#fff;border-radius:6px;cursor:pointer;font-weight:600;">Done — send ${ok} to Chimera</button></div>`;
+  }
+  draw();
+  ['keydown', 'keyup', 'keypress', 'paste'].forEach(t => box.addEventListener(t, e => e.stopPropagation()));
+  box.addEventListener('input', e => {
+    const t = e.target;
+    if (t.dataset.inv !== undefined) { S.entries[+t.dataset.inv].inv = t.value; const pos = t.selectionStart; draw();
+      const n = box.querySelector(`[data-inv="${t.dataset.inv}"]`); n.focus(); n.setSelectionRange(pos, pos); }
+    if (t.dataset.terr !== undefined) S.entries[+t.dataset.terr].terr = t.value;
+  });
+  box.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.add !== undefined) { S.entries.push({inv: '', terr: ''}); draw(); box.querySelector(`[data-inv="${S.entries.length - 1}"]`).focus(); }
+    if (b.dataset.del !== undefined) { S.entries.splice(+b.dataset.del, 1); if (!S.entries.length) S.entries.push({inv: '', terr: ''}); S.pick = null; draw(); }
+    if (b.dataset.pick !== undefined) { S.pick = S.pick === +b.dataset.pick ? null : +b.dataset.pick; draw(); }
+    if (b.dataset.go !== undefined) S.cmd = {go: box.querySelector('[data-chat]').value};
+    if (b.dataset.done !== undefined) S.done = true;
+    if (b.dataset.cancel !== undefined) S.cancel = true;
+  });
+  // drag by the red bar
+  box.addEventListener('mousedown', e => { if (!e.target.closest('[data-drag]')) return;
+    const r = box.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+    const mv = ev => { box.style.left = (ev.clientX - dx) + 'px'; box.style.top = (ev.clientY - dy) + 'px'; box.style.right = 'auto'; };
+    const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); };
+    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up); });
+  // Pick photo: the next click on a message links it (and doesn't open it)
+  if (!window.__chimeraPickHook) {
+    window.__chimeraPickHook = true;
+    document.addEventListener('click', e => {
+      const S = window.__chimera; if (!S || S.pick === null || S.pick === undefined) return;
+      if (e.target.closest('#chimera-panel')) return;
+      const m = e.target.closest('[data-id]'); if (!m || !/^(true|false)_/.test(m.getAttribute('data-id'))) return;
+      e.preventDefault(); e.stopPropagation();
+      const h = document.querySelector('#main header');
+      const chat = h ? ((h.querySelector('span[title]') || {}).title || (h.innerText || '').split('\n')[0]) : '';
+      const pre = (m.querySelector('[data-pre-plain-text]') || {getAttribute: () => ''}).getAttribute('data-pre-plain-text') || '';
+      const leaves = [...m.querySelectorAll('span')].filter(x => !x.children.length).map(x => (x.innerText || '').trim());
+      const time = leaves.reverse().find(t => /^\d{1,2}[:.]\d{2}(\s?[ap]\.?m\.?)?$/i.test(t)) || '';
+      const name = (leaves.reverse().find(t => /^~\s?\S/.test(t)) || '').replace(/^~\s?/, '');
+      Object.assign(S.entries[S.pick], {data_id: m.getAttribute('data-id'), chat, time, sender: name, pre});
+      m.style.outline = '3px solid #B5121B'; m.style.outlineOffset = '2px';
+      S.pick = null;
+      document.getElementById('chimera-panel') && window.__chimeraRedraw && window.__chimeraRedraw();
+    }, true);
+  }
+  window.__chimeraRedraw = draw;
+  return true;
+}
+"""
+
+
+async def browse(page, day, chats, log, cancelled, timeout_s=3600):
+    """Opens the first group at the day, shows Chimera's box and waits for Done / Cancel (or Stop in Chimera).
+    -> {'done': bool, 'entries': [{inv, terr, data_id, chat, time, sender}]}"""
+    cur = chats[0]
+    found = await goto_day(page, cur, day)
+    note = "" if found else f"No messages from {day} were found in {cur} — scroll yourself, or pick another group."
+    log(f"WhatsApp is open on {cur} at {day}. Waiting for you (type the numbers in Chimera's box inside WhatsApp, then Done).")
+    saved = []
+    await page.evaluate(PANEL_JS, [day, chats, cur, saved, note])
+    t0 = time.time()
+    while time.time() - t0 < timeout_s:
+        if cancelled():
+            return {"done": False, "entries": saved, "stopped": True}
+        await page.wait_for_timeout(1000)
+        try:
+            st = await page.evaluate("() => window.__chimera ? JSON.parse(JSON.stringify(window.__chimera)) : null")
+            present = await page.evaluate("() => !!document.getElementById('chimera-panel')")
+        except Exception:
+            st, present = None, False             # the page was reloading
+        if st:
+            saved = st.get("entries") or saved
+        if not present:                           # WhatsApp reloaded: put the box back with what was typed
+            try:
+                await page.evaluate("() => { window.__chimera = null; window.__chimeraPickHook = false; }")
+                await page.evaluate(PANEL_JS, [day, chats, cur, saved, ""])
+            except Exception:
+                pass
+            continue
+        if not st:
+            continue
+        if st.get("cancel"):
+            return {"done": False, "entries": []}
+        if st.get("done"):
+            return {"done": True, "entries": saved}
+        cmd = st.get("cmd")
+        if cmd and cmd.get("go"):
+            await page.evaluate("() => { window.__chimera.cmd = null; }")
+            cur = cmd["go"]
+            ok = await goto_day(page, cur, day)
+            await page.evaluate(PANEL_JS, [day, chats, cur, saved,
+                                           "" if ok else f"No messages from {day} were found in {cur}."])
+            log(f"Moved to {cur} at {day}.")
+    return {"done": False, "entries": saved, "timeout": True}

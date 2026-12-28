@@ -1159,7 +1159,7 @@ class Api:
 
     def start_bill_cancel(self, mode="auto", ids=None, day=None, chats=None, show_browser=False):
         import bill_cancel as BC
-        mode = mode if mode in ("auto", "scan", "process", "options") else "auto"
+        mode = mode if mode in ("auto", "scan", "process", "options", "browse") else "auto"
         if mode == "process" and not ids:
             return {"ok": False, "message": "Tick at least one invoice first."}
         return BC.start_background(mode=mode, trigger="manual", day=day or None,

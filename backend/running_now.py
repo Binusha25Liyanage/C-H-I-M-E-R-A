@@ -44,7 +44,8 @@ KIND_WORDS = {
     "datasync": {"sync": "Syncing SFA data into Chimera"},
     "itupdate": {"update": "Entering planner sheets in SFA"},
     "billcancel": {"auto": "Bill cancellation — today's requests", "scan": "Bill cancellation — finding requests",
-                   "process": "Bill cancellation — cancelling selected invoices", "options": "Reading SFA's return options"},
+                   "process": "Bill cancellation — cancelling selected invoices", "options": "Reading SFA's return options",
+                   "browse": "Bill cancellation — WhatsApp open for you"},
     "whatsapp": {"send": "Sending reports", "finish": "Finishing uploads that were still going", "reminder": "Sending reminders", "attendance": "Sending rep attendance", "test": "Sending a test message",
                  "link": "Linking WhatsApp", "chats": "Loading your chats", "billcancel": "Bill cancellation — reading / reacting"},
 }

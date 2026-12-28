@@ -322,6 +322,51 @@ class BrowserTest(unittest.TestCase):
             self.assertEqual(BS.settings()["options"]["return_types"], ["Whole Invoice Based", "Item Based"], style)
         self.sfa.ret_style = "link"
 
+    def test_5_look_myself_in_whatsapp(self):
+        """Chimera opens the group at the day and waits; you type numbers in its box (one linked to a photo) and press
+        Done; the numbers become requests ready to cancel (the linked one with its photo, for the reaction)."""
+        import asyncio
+        fresh()
+        from playwright.async_api import async_playwright
+
+        async def go():
+            async with async_playwright() as p:
+                b = await p.chromium.launch(channel="chrome", headless=True)
+                page = await b.new_page(viewport={"width": 1400, "height": 900})
+                await page.goto(self.wa.url)
+                await page.wait_for_selector("#pane-side")
+                stop = {"v": False}
+
+                async def you():
+                    await page.wait_for_selector("#chimera-panel [data-inv='0']", timeout=60000)
+                    await page.fill("#chimera-panel [data-inv='0']", "INV/1000/1/1/1/000874")
+                    await page.fill("#chimera-panel [data-terr='0']", "Testville")
+                    await page.click("#chimera-panel [data-pick='0']")
+                    await page.click("[data-id*='_T5_'] img")               # the photo of that request
+                    await page.wait_for_selector("#chimera-panel :text('Photo ✓')")
+                    await page.click("#chimera-panel [data-add]")
+                    await page.fill("#chimera-panel [data-inv='1']", "INV/1000")  # not whole -> Done counts 1
+                    assert "send 1" in await page.inner_text("#chimera-panel [data-done]")
+                    await page.fill("#chimera-panel [data-inv='1']", "inv/1000/2/2/2/001299")
+                    assert "send 2" in await page.inner_text("#chimera-panel [data-done]")
+                    await page.click("#chimera-panel [data-done]")
+                res, _ = await asyncio.gather(BW.browse(page, TODAY.isoformat(), [GROUP], lambda *a: None, lambda: stop["v"]), you())
+                await b.close()
+                return res
+        res = asyncio.run(go())
+        self.assertTrue(res["done"])
+        self.assertEqual([(e["inv"], e.get("data_id", "")[:8]) for e in res["entries"]],
+                         [("INV/1000/1/1/1/000874", "false_12"), ("inv/1000/2/2/2/001299", "")])
+        self.assertIn("_T5_", res["entries"][0]["data_id"])
+        self.assertEqual(res["entries"][0]["chat"], GROUP)
+        ids, problems = BS.add_browsed(res["entries"], TODAY.isoformat())
+        self.assertEqual(problems, [])
+        rows = [BS.get(i) for i in ids]
+        self.assertEqual([(r["invoice_no"], r["status"], r["chat"], r["territory_text"]) for r in rows],
+                         [("INV/1000/1/1/1/000874", "approved", GROUP, "Testville"), ("INV/1000/2/2/2/001299", "approved", "", "")])
+        self.assertIn("_T5_", rows[0]["data_id"])
+        self.assertEqual(sorted(r["invoice_no"] for r in BS.to_cancel()), ["INV/1000/1/1/1/000874", "INV/1000/2/2/2/001299"])
+
     def test_3_reads_options_from_sfa(self):
         fresh()
         self._settings()
