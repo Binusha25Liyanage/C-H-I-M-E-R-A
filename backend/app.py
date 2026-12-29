@@ -323,6 +323,10 @@ def _main():
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.info("Chimera starting")
 
+    # Started by "Update Chimera.bat" (the old window restarting with an update): wait for it to close first
+    import self_update
+    resume_view = self_update.after_start(sys.argv)
+
     set_app_identity()          # must happen before the window exists
     try:                        # name + logo for Windows notifications, and the chimera: link they open
         import desktop_notify
@@ -358,6 +362,15 @@ def _main():
     # window actually exists, so it's attached here rather than in
     # Api.__init__.
     api._win = window
+
+    # Update Chimera.bat: restart with the new files when asked (after the current runs), on the same screen
+    self_update.watch(api, window)
+    if resume_view:
+        try:
+            import desktop_notify
+            desktop_notify.request_open(f"chimera:open?action={resume_view}")
+        except Exception:
+            pass
 
     # Scheduled SFA runs while the window is open (Task Scheduler covers when it's closed).
     import scheduler
