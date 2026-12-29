@@ -418,18 +418,19 @@ async def _save_session(page):
         pass
 
 
-def _review_entries(report_date, kinds, trigger):
+def _review_entries(report_date, kinds, trigger, force=False):
     """Settings › Report Rules › Review SFA entries: wait for you to untick faulty entries before building.
-    Returns None to go on and build, or a 'not built' result if the run was stopped while waiting."""
+    force: Rebuild & preview › "Choose invoices to leave out first" (asks whatever the setting says, territory by
+    territory). Returns None to go on and build, or a 'not built' result if the run was stopped while waiting."""
     try:
         import entry_review
-        need, why = entry_review.needs_review(report_date, kinds)
+        need, why = (True, "You chose to leave out invoices first.") if force else entry_review.needs_review(report_date, kinds)
     except Exception as e:
         LIVE.log(f"Review entries skipped: {e}", level="warn")
         return None
     if need:
         rid = entry_review.request(report_date, kinds, trigger)
-        LIVE.set(phase="review", entry_review={"id": rid, "day": report_date, "kinds": list(kinds)})
+        LIVE.set(phase="review", entry_review={"id": rid, "day": report_date, "kinds": list(kinds), "by_territory": bool(force)})
         limit = (entry_review.WAIT_SCHEDULED_S if trigger == "scheduled" else entry_review.WAIT_MANUAL_S) // 60
         LIVE.log(f"Review entries — {why} Waiting for your approval: press “Review entries” to untick any faulty "
                  f"entries (not answered in {limit} min = build with everything not already left out).", level="warn")
@@ -1203,7 +1204,8 @@ async def _run_async(cfg, items, report_date, opts):
 
 
 def run_automation(report_date=None, profile_ids=None, trigger="manual", slot=None, headless=None,
-                   generate=True, import_data=True, test=False, style=None, review=None, report_kinds=None):
+                   generate=True, import_data=True, test=False, style=None, review=None, report_kinds=None,
+                   leave_out_first=False):
     """
     Synchronous entry point (call it from a background thread for the UI).
     Returns a summary dict; live progress is in LIVE.snapshot().
@@ -1290,7 +1292,7 @@ def run_automation(report_date=None, profile_ids=None, trigger="manual", slot=No
                     LIVE.log(f"Schedule: the {slot} run is set to "
                              + ("'Ask me first' — the reports wait for your approval." if review
                                 else "send automatically — no approval needed."))
-                report_run = _review_entries(report_date, kinds, trigger)    # optional: you untick faulty entries
+                report_run = _review_entries(report_date, kinds, trigger, leave_out_first)   # optional: you untick entries
                 if report_run is None:
                     report_run = report_pipeline.run_reports(report_date, kinds=kinds, trigger=trigger, style=style,
                                                              review=review)

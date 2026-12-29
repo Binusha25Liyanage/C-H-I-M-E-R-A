@@ -227,6 +227,34 @@ def _after_adding(added, after, trigger):
     return f"Confirm: {conf.get('message', '')}"
 
 
+def confirm_just_added(distributor_id, number, trigger="manual add"):
+    """Add loading › "Create and confirm in SFA": right after Chimera saved a loading, Prepare that distributor and
+    confirm ONLY that loading (same number; with no number, only if it's the one pending loading).
+    -> {'ok', 'message', 'step': 'prepare'|'confirm', 'confirmed'}"""
+    d = LS.get_distributor(int(distributor_id))
+    if not d:
+        return {"ok": False, "step": "prepare", "message": "That distributor no longer exists."}
+    if not _wait_free():
+        return {"ok": False, "step": "prepare", "message": "Not confirmed — another loadings job was still running after "
+                "15 minutes. The loading is saved; confirm it through Prepare › Approve loadings."}
+    prep = LA.run_prepare([d["id"]], trigger=trigger, headless=None)
+    if not prep.get("run_id"):
+        return {"ok": False, "step": "prepare", "message": f"Saved, but couldn't read it back to confirm: {prep.get('message', '')}"}
+    items = [it for it in LS.list_items(run_id=prep["run_id"], states=("pending_approval",)) if it["distributor_id"] == d["id"]]
+    mine = [it for it in items if it.get("loading_number") == number] if number else (items if len(items) == 1 else [])
+    if not mine:
+        return {"ok": False, "step": "prepare", "message": (f"Saved, but loading {number} wasn't found waiting on View Loadings"
+                if number else "Saved, but Chimera couldn't tell which pending loading is the new one")
+                + " — nothing was confirmed. Check it in Loadings."}
+    if not _wait_free():
+        return {"ok": False, "step": "confirm", "message": "Not confirmed — another loadings job was still running. "
+                "It waits for your approval in Loadings."}
+    conf = LA.run_confirm([it["id"] for it in mine], trigger=trigger)
+    return {"ok": bool(conf.get("confirmed")), "step": "confirm", "confirmed": conf.get("confirmed", 0),
+            "message": conf.get("message", "") if conf.get("confirmed") else
+            f"Not confirmed — {conf.get('message', '')} It waits for your approval in Loadings."}
+
+
 # ---------------------------------------------------------------------------
 # Background / paused territories / end of day
 # ---------------------------------------------------------------------------

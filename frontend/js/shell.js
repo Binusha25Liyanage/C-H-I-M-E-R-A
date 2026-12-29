@@ -280,6 +280,7 @@ async function openPreview(runId) {
       ${pending ? `<div class="ok-box" style="background:#fff6e5;color:#9a6a00;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
           <span>These reports aren't saved yet. Check every page, then save or discard.</span>
           <span>Style: <span class="seg" id="pv-style">${["classic", "professional", "both"].map(st => `<button data-st="${st}" class="${(r.run.summary.style || "classic") === st ? "on" : ""}">${st[0].toUpperCase() + st.slice(1)}</button>`).join("")}</span></span></div>` : ""}
+      <div id="pv-left-out"></div>
       <div class="tabs" id="pv-tabs">${keys.map((k, i) => `<button class="tab ${i === 0 ? "active" : ""}" data-k="${esc(k)}">${esc(k)} <span class="chip chip-grey">${groups[k].length}</span></button>`).join("")}</div>
       <div class="preview-grid" id="pv-grid"></div>
       ${(r.run.summary.reports || []).some(x => x.notes && x.notes.length) ? `<div class="section-title">Data notes</div><ul class="result-list">${[...new Set((r.run.summary.reports || []).flatMap(x => x.notes || []))].map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}`,
@@ -287,6 +288,21 @@ async function openPreview(runId) {
              ${r.has_rules ? `<button class="btn-outline" id="pv-save">Save only</button><button class="btn-primary" id="pv-save-send">Approve &amp; send to WhatsApp</button>`
                            : `<button class="btn-primary" id="pv-save2">Approve &amp; save</button>`}`
            : `${r.run.folder ? openPathButton(r.run.folder, "Open folder") : ""}<button class="btn-outline" onclick="closeModal()">Close</button>` });
+  const rb = SH.pvRebuild; SH.pvRebuild = null;      // opened from Rebuild & preview: "Change" goes back to the picker
+  if (typeof API().get_left_out_summary === "function") API().get_left_out_summary(r.run.report_date).then(lo => {
+    const box = document.getElementById("pv-left-out"); if (!box || !lo || !lo.bills) return;
+    box.innerHTML = `<div class="pv-left-out"><span>&#9881; <b>${lo.bills} invoice${lo.bills === 1 ? "" : "s"} / order${lo.bills === 1 ? "" : "s"} left out by you</b>
+      (${lo.territories.map(t => `${esc(t.territory)} ${t.bills}`).join(", ")} · Rs ${Math.round(lo.amount).toLocaleString()}).
+      All totals use the rest.</span>${pending && rb ? '<button class="btn-outline btn-small" id="pv-lo-change">Change</button>' : ""}</div>`;
+    const ch = document.getElementById("pv-lo-change");
+    if (ch) ch.onclick = async () => {                // this preview is dropped; pick again and build again
+      try { await window.pywebview.api.discard_report_run(runId); } catch (e) { /* rebuilt anyway */ }
+      if (typeof loadPending === "function") loadPending();
+      closeModal(true);
+      let p; try { p = await API().get_rebuild_plan(rb.job.id); } catch (e) { p = null; }
+      if (p && p.ok) scLeaveOutThenRebuild(rb.job, p); else openRebuild(rb.job);
+    };
+  }).catch(() => {});
   const show = (k) => {
     SH.pvItems = groups[k];
     document.getElementById("pv-grid").innerHTML = groups[k].map((it, i) => `<figure data-i="${i}"><div class="thumb"><span class="spinner"></span></div><figcaption>${esc(it.page)}</figcaption></figure>`).join("");

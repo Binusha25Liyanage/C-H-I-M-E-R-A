@@ -543,9 +543,12 @@ function renderMonitor(s) {
   if (erq && !erBox) { erBox = document.createElement("div"); erBox.id = "mon-er"; el.parentNode.insertBefore(erBox, el); }
   if (erBox) erBox.innerHTML = erq ? `<div class="er-banner"><b>Review the downloaded entries before the reports are built.</b>
       <span>Untick any faulty entries (test bills, wrong amounts…) — they're left out of today's reports.</span>
-      <button class="btn-primary" id="mon-er-open">Review entries</button></div>` : "";
+      <button class="btn-primary" id="mon-er-open">${erq.by_territory ? "Choose invoices to leave out" : "Review entries"}</button></div>` : "";
   const erb = document.getElementById("mon-er-open");
-  if (erb) erb.onclick = () => openEntryReview(erq.day, erq.kinds, { requestId: erq.id, onDone: () => setTimeout(openMonitor, 300) });
+  if (erb) erb.onclick = () => erq.by_territory && typeof openTerritoryReview === "function"
+    ? openTerritoryReview(erq.day, erq.kinds, { requestId: erq.id, goLabel: (kept, out) => out ? `Build with ${kept} invoice${kept === 1 ? "" : "s"}` : "Build with every invoice",
+        onDone: () => setTimeout(openMonitor, 300), onCancel: () => setTimeout(openMonitor, 300) })
+    : openEntryReview(erq.day, erq.kinds, { requestId: erq.id, onDone: () => setTimeout(openMonitor, 300) });
   let gen = "";
   const rr = s.result && s.result.report_run;
   if (rr) gen = `<div class="section-title">Reports built</div><ul class="result-list">${rr.reports.map(r => r.ok

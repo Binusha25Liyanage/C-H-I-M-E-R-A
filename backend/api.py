@@ -16,6 +16,7 @@ under the hood.
 """
 
 import os
+import sys
 import base64
 import threading
 import webview
@@ -825,7 +826,23 @@ class Api:
                                  .get("generate_list") or report_pipeline.REPORT_KINDS) if k in report_pipeline.REPORT_KINDS]
         return []
 
-    def rebuild_job_reports(self, job_id, fresh=False):
+    def get_rebuild_plan(self, job_id):
+        """Rebuild & preview: the day and reports a job builds, and what's already left out of that day."""
+        from datetime import date, timedelta
+        import entry_review
+        job = schedule_store.get_job(int(job_id))
+        if not job:
+            return {"ok": False, "message": "That job no longer exists."}
+        day = (date.today() - timedelta(days=1 if job["options"].get("report_day") == "yesterday" else 0)).isoformat()
+        kinds = self._job_report_kinds(job)
+        bills = any(k in ("early", "pivot", "hourly", "sku") for k in kinds)
+        return {"ok": True, "day": day, "kinds": kinds, "has_bills": bills, "left_out": entry_review.left_out_by_territory(day)}
+
+    def get_left_out_summary(self, day):
+        import entry_review
+        return entry_review.left_out_by_territory(day)
+
+    def rebuild_job_reports(self, job_id, fresh=False, leave_out_first=False):
         """Schedules › Rebuild & preview: builds a report job's reports again and opens them for approval
         (Approve & send to WhatsApp / Save only / Discard). fresh=False: from the data already downloaded (fast,
         SFA isn't opened). fresh=True: downloads from SFA first, then the preview opens when the run ends."""
@@ -860,7 +877,7 @@ class Api:
                     return {"ok": False, "message": "No enabled download for: "
                             + ", ".join(sfa_store.DATASET_LABELS[m] for m in missing) + " — turn it on in Report Downloads."}
             r = sfa_automation.start_background(report_date=day, trigger="manual", profile_ids=ids, report_kinds=kinds,
-                                                review=True)
+                                                review=True, leave_out_first=bool(leave_out_first))
             return {**r, "fresh": True, "report_date": day}
         import lanes
         busy = lanes.busy_message("reports")
@@ -1097,6 +1114,7 @@ class Api:
         return {"ok": True, "version": BC.BC_VERSION, "folder": os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                 "today": today, "settings": BS.settings(), "auto": st["auto"],
                 "reader": {"name": IP.READERS[st["reader"]], "key": IP.key_info(st["reader"])},
+                "crop": self._crop_status(),
                 "requests": [self._bc_row(r) for r in BS.screen_list(today)],
                 "tagged": [self._bc_row(r) for r in BS.tagged()], "counts": BS.counts(today), "runs": BS.list_runs(15),
                 "live": BC.LIVE.snapshot(), "step_labels": BC.STEP_LABELS, "emojis": BS.EMOJIS,
@@ -1999,6 +2017,14 @@ class Api:
         return loading_create.create(int(distributor_id), quantities or {}, fields or {},
                                      headless=False if show_browser else None)
 
+    def confirm_added_loading(self, distributor_id, number=""):
+        """Add loading › Create and confirm in SFA: prepares the distributor and confirms only the loading just saved."""
+        import loading_auto
+        try:
+            return loading_auto.confirm_just_added(int(distributor_id), str(number or ""))
+        except Exception as e:
+            return {"ok": False, "message": f"Unexpected error: {e}"}
+
     def start_distributor_sync(self, show_browser=False):
         """Distributor Loadings › Update distributor list now (from SFA's Users page)."""
         import distributor_sync
@@ -2030,12 +2056,23 @@ class Api:
             return LA.log_text(s)
         return loading_store.get_run_log(int(run_id)) or "No log kept for that run."
 
+    @staticmethod
+    def _crop_status():
+        """Bill Cancellation › ✂ Read: can Windows' text recognition be used? Never stops the screen from loading."""
+        try:
+            import screen_text
+            return dict(zip(("ok", "why"), screen_text.available()))
+        except Exception as e:
+            return {"ok": False, "why": "screen_text.py is missing from the backend folder — copy it in from the update"
+                    if isinstance(e, ImportError) else str(e)}
+
     def check_dependencies(self):
         """Python packages Chimera needs that aren't installed on this PC (shown as a banner)."""
         import importlib.util
         needed = {"pandas": "pandas", "openpyxl": "openpyxl", "reportlab": "reportlab",
                   "playwright": "playwright", "pypdfium2": "pypdfium2", "PIL": "pillow"}
         missing = [pkg for mod, pkg in needed.items() if importlib.util.find_spec(mod) is None]
+        # Windows text recognition (Bill Cancellation › ✂ Read) is optional: its status shows in Find requests, not here
         return {"missing": missing, "command": "py -m pip install -r requirements.txt" if missing else ""}
 
     def get_data_usage(self):

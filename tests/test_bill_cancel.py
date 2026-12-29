@@ -431,6 +431,37 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual((a["status"], a["invoice_no"]), ("approved", "INV/1000/1/1/1/000874"))
         self.assertEqual(sk["status"], "skipped")
 
+    def test_7_box_keeps_the_cursor_while_a_photo_is_open(self):
+        """WhatsApp's photo viewer pulls focus back to itself; Chimera's box must still take a click and typing."""
+        import asyncio
+        from playwright.async_api import async_playwright
+
+        async def go():
+            async with async_playwright() as p:
+                b = await p.chromium.launch(channel="chrome", headless=True)
+                page = await b.new_page(viewport={"width": 1400, "height": 900})
+                await page.goto(self.wa.url)
+                await page.wait_for_selector("#pane-side")
+                got = {}
+
+                async def you():
+                    await page.wait_for_selector("#chimera-panel [data-inv='0']", timeout=60000)
+                    await page.click("[data-id*='_T1_'] img")
+                    await page.wait_for_selector("#viewer")
+                    await page.click("#chimera-panel [data-add]")
+                    got["focus"] = await page.evaluate("document.activeElement.getAttribute('data-inv')")
+                    await page.click("#chimera-panel [data-terr='1']")
+                    await page.keyboard.type("Kandy")
+                    await page.click("#chimera-panel [data-inv='1']")
+                    await page.keyboard.type("INV/1000/1/1/1/000001")
+                    got["inv"] = await page.input_value("#chimera-panel [data-inv='1']")
+                    got["terr"] = await page.input_value("#chimera-panel [data-terr='1']")
+                    await page.click("#chimera-panel [data-cancel]")
+                await asyncio.gather(BW.browse(page, TODAY.isoformat(), [GROUP], lambda *a: None, lambda: False), you())
+                await b.close()
+                return got
+        self.assertEqual(asyncio.run(go()), {"focus": "1", "inv": "INV/1000/1/1/1/000001", "terr": "Kandy"})
+
     def test_3_reads_options_from_sfa(self):
         fresh()
         self._settings()

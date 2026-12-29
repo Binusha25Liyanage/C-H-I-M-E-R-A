@@ -290,6 +290,28 @@ def save(day, rows):
     return excluded(day)
 
 
+def left_out_by_territory(day):
+    """What's left out of the day's invoices / sales orders, per territory (the preview's note and Rebuild & preview).
+    -> {'bills', 'amount', 'territories': [{'territory', 'bills', 'amount'}] (most first)}"""
+    out = excluded(day)["bill"]
+    if not out:
+        return {"bills": 0, "amount": 0, "territories": []}
+    conn = db.get_connection()
+    rows = conn.execute("SELECT bill_no, territory, amount FROM sfa_bills WHERE bill_date=? AND dataset IN "
+                        "('invoices','sales_orders')", (day,)).fetchall()
+    conn.close()
+    per, seen = defaultdict(lambda: [0, 0.0]), set()
+    for no, terr, amount in rows:
+        if no in out and no not in seen:
+            seen.add(no)
+            p = per[terr or "(no territory)"]
+            p[0] += 1
+            p[1] += amount or 0
+    terrs = sorted(({"territory": t, "bills": n, "amount": round(a, 2)} for t, (n, a) in per.items()),
+                   key=lambda x: (-x["bills"], x["territory"]))
+    return {"bills": len(seen), "amount": round(sum(x["amount"] for x in terrs), 2), "territories": terrs}
+
+
 def summary(day):
     ex = excluded(day)
     n = sum(len(v) for v in ex.values())

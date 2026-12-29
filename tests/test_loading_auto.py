@@ -170,3 +170,26 @@ class AutoLoadingsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConfirmJustAddedTest(AutoLoadingsTest):
+    """Add loading › "Create & confirm in SFA": only the loading just saved is confirmed."""
+
+    def _go(self, name, number):
+        with mock.patch.object(LA, "run_prepare", self._prepare), mock.patch.object(LA, "run_confirm", self._confirm2):
+            return LAU.confirm_just_added(self.ds[name]["id"], number)
+
+    def _confirm2(self, item_ids, trigger="manual", headless=None):
+        self.confirmed += [LS.get_item(i)["loading_number"] for i in item_ids]
+        return {"ok": True, "confirmed": len(item_ids), "message": f"{len(item_ids)} of {len(item_ids)} loading(s) confirmed."}
+
+    def test_confirms_the_new_loading(self):
+        r = self._go("Alpha", "LD-Alpha")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.confirmed, ["LD-Alpha"])
+
+    def test_never_confirms_another_loading(self):
+        r = self._go("Gamma", "LD-Gamma")                 # View Loadings shows an older one, not Chimera's
+        self.assertFalse(r["ok"])
+        self.assertIn("wasn't found", r["message"])
+        self.assertEqual(self.confirmed, [])

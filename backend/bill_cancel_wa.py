@@ -659,6 +659,26 @@ async def goto_day(page, chat, day, today=None, max_scrolls=80):
 PANEL_JS = r"""
 ([day, chats, cur, saved, note]) => {
   // Chimera's floating box inside WhatsApp Web. State lives in window.__chimera (read by Chimera every second).
+  // WhatsApp's photo viewer pulls focus back to itself (so a box of Chimera's got no cursor): Chimera's boxes keep
+  // focus — focus events inside them never reach WhatsApp, and WhatsApp can't move focus out while you type there
+  if (!window.__chimeraFocusGuard) {
+    window.__chimeraFocusGuard = true;
+    const ours = el => !!(el && el.closest && el.closest('#chimera-panel, #chimera-review'));
+    // focus events (Chimera's boxes don't use them): WhatsApp never sees focus moving into, inside or out of our box
+    ['focusin', 'focusout', 'focus', 'blur'].forEach(t => window.addEventListener(t, e => {
+      if (ours(e.target) || ours(e.relatedTarget)) e.stopImmediatePropagation(); }, true));
+    // a click into one of our boxes always puts the cursor there, even if WhatsApp blocks the mouse-down
+    ['mousedown', 'pointerdown'].forEach(t => window.addEventListener(t, e => {
+      const el = e.target && e.target.closest && e.target.closest('#chimera-panel input, #chimera-panel textarea, #chimera-panel select, ' +
+                                                                   '#chimera-review input, #chimera-review textarea');
+      if (el) setTimeout(() => { if (document.activeElement !== el) { window.__chimeraLetFocus = true; el.focus(); window.__chimeraLetFocus = false; } }, 0);
+    }, true));
+    const f = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function (...a) {
+      if (ours(document.activeElement) && !ours(this) && !window.__chimeraLetFocus) return;   // keep the cursor in Chimera's box
+      return f.apply(this, a);
+    };
+  }
   const S = window.__chimera = window.__chimera || {entries: saved && saved.length ? saved : [{inv: '', terr: ''}], done: false,
                                                    cancel: false, cmd: null, pick: null};
   let box = document.getElementById('chimera-panel');
@@ -676,7 +696,8 @@ PANEL_JS = r"""
       <div data-drag style="background:#B5121B;color:#fff;padding:10px 14px;border-radius:12px 12px 0 0;cursor:move;display:flex;justify-content:space-between;align-items:center;">
         <b>Chimera · invoices to cancel</b><span style="font-size:12px;opacity:.9;">${esc(day)}</span></div>
       <div style="padding:10px 14px;display:flex;flex-direction:column;gap:8px;overflow-y:auto;">
-        <div style="font-size:12.5px;color:#555;line-height:1.45;">Scroll the chat, click a photo to open it (Esc closes it), and type each invoice number here.
+        <div style="font-size:12.5px;color:#555;line-height:1.45;">Scroll the chat, click a photo to open it (Esc closes it), and type each invoice number here —
+          or press <b>✂ Read</b> and drag a box around the number on the photo.
           <b>Pick photo</b> links a number to its message, so Chimera can react to it after cancelling.</div>
         ${note ? `<div style="font-size:12.5px;background:#fff6e5;color:#6b4a00;border-radius:6px;padding:6px 8px;">${esc(note)}</div>` : ''}
         ${chats.length > 1 ? `<div style="display:flex;gap:6px;align-items:center;font-size:12.5px;">Group
@@ -684,8 +705,10 @@ PANEL_JS = r"""
           <button data-go style="padding:5px 8px;border:1px solid #B5121B;color:#B5121B;background:#fff;border-radius:6px;cursor:pointer;">Go to ${esc(day)}</button></div>` : ''}
         ${S.entries.map((e, i) => { const bad = e.inv && !RE.test(clean(e.inv));
           return `<div style="border:1px solid #e3e3e6;border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px;">
-            <div style="display:flex;gap:6px;"><input data-inv="${i}" value="${esc(e.inv)}" placeholder="INV/1000/…" style="flex:1;padding:7px;border:1px solid ${bad ? '#B5121B' : '#ccc'};border-radius:6px;font-family:Consolas,monospace;">
+            <div style="display:flex;gap:6px;"><input data-inv="${i}" value="${esc(e.inv)}" placeholder="INV/1000/…" style="flex:1;min-width:0;padding:7px;border:1px solid ${bad ? '#B5121B' : '#ccc'};border-radius:6px;font-family:Consolas,monospace;">
+              <button data-crop="${i}" title="Read from photo: drag a box around the number on the photo" style="padding:0 8px;border:1px solid #B5121B;color:#B5121B;background:#fff;border-radius:6px;cursor:pointer;white-space:nowrap;">${S.reading === i ? 'Reading…' : '✂ Read'}</button>
               <button data-del="${i}" title="Remove" style="border:none;background:#eee;border-radius:6px;width:30px;cursor:pointer;">×</button></div>
+            ${e.note ? `<div style="font-size:11.5px;color:#555;">${esc(e.note)}</div>` : ''}
             <div style="display:flex;gap:6px;"><input data-terr="${i}" value="${esc(e.terr)}" placeholder="Territory (optional)" style="flex:1;padding:6px;border:1px solid #ccc;border-radius:6px;">
               <button data-pick="${i}" style="padding:5px 8px;border:1px solid ${S.pick === i ? '#B5121B' : '#ccc'};background:${S.pick === i ? '#fdeaea' : '#fff'};border-radius:6px;cursor:pointer;white-space:nowrap;">
                 ${S.pick === i ? 'Click the photo…' : e.data_id ? 'Photo ✓' : 'Pick photo'}</button></div>
@@ -710,6 +733,8 @@ PANEL_JS = r"""
     if (b.dataset.add !== undefined) { S.entries.push({inv: '', terr: ''}); draw(); box.querySelector(`[data-inv="${S.entries.length - 1}"]`).focus(); }
     if (b.dataset.del !== undefined) { S.entries.splice(+b.dataset.del, 1); if (!S.entries.length) S.entries.push({inv: '', terr: ''}); S.pick = null; draw(); }
     if (b.dataset.pick !== undefined) { S.pick = S.pick === +b.dataset.pick ? null : +b.dataset.pick; draw(); }
+    if (b.dataset.crop !== undefined && window.__chimeraCropStart) { const i = +b.dataset.crop; S.reading = i; S.entries[i].note = '';
+      draw(); window.__chimeraCropCancel = () => { S.reading = null; draw(); }; window.__chimeraCropStart({box: 'panel', i}); }
     if (b.dataset.go !== undefined) S.cmd = {go: box.querySelector('[data-chat]').value};
     if (b.dataset.done !== undefined) S.done = true;
     if (b.dataset.cancel !== undefined) S.cancel = true;
@@ -746,7 +771,91 @@ PANEL_JS = r"""
 """
 
 
-async def browse(page, day, chats, log, cancelled, timeout_s=3600):
+CROP_JS = r"""
+() => {
+  // ✂ Read from photo: you drag a rectangle over the photo; Chimera reads the text in it and fills the box.
+  // window.__chimeraCropStart(target) starts it; the rectangle goes to window.__chimeraCropReq for Chimera to read.
+  if (window.__chimeraCropStart) return true;
+  window.__chimeraCropN = 0;
+  window.__chimeraCropStart = (target) => {
+    const old = document.getElementById('chimera-crop'); if (old) old.remove();
+    const ov = document.createElement('div'); ov.id = 'chimera-crop';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2147482500;cursor:crosshair;background:rgba(0,0,0,.12);';
+    ov.innerHTML = '<div style="position:fixed;top:12px;left:50%;transform:translateX(-50%);background:#B5121B;color:#fff;padding:8px 14px;' +
+      'border-radius:8px;font:14px Segoe UI,system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.3);pointer-events:none;">' +
+      'Drag a box around the invoice number · Esc to cancel</div><div data-r style="position:fixed;border:2px solid #B5121B;' +
+      'background:rgba(181,18,27,.08);display:none;pointer-events:none;"></div>';
+    document.body.appendChild(ov);
+    const r = ov.querySelector('[data-r]'); let x0 = null, y0 = null;
+    const done = (rect) => {
+      ['pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mousemove', 'mouseup', 'click', 'dblclick', 'keydown', 'contextmenu'].forEach(t => window.removeEventListener(t, h, true));
+      ov.remove();
+      if (rect) window.__chimeraCropReq = {target, ...rect, n: ++window.__chimeraCropN};
+      else if (window.__chimeraCropCancel) window.__chimeraCropCancel(target);
+    };
+    // all mouse / key events while cropping are handled here and never reach WhatsApp (so the photo stays open)
+    const h = (e) => {
+      if (e.type === 'keydown') { if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); done(null); } return; }
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (e.type === 'pointerdown' && e.button === 0) { x0 = e.clientX; y0 = e.clientY; r.style.display = 'block';
+        Object.assign(r.style, {left: x0 + 'px', top: y0 + 'px', width: '0px', height: '0px'}); }
+      if (e.type === 'pointermove' && x0 !== null) {
+        Object.assign(r.style, {left: Math.min(x0, e.clientX) + 'px', top: Math.min(y0, e.clientY) + 'px',
+                                width: Math.abs(e.clientX - x0) + 'px', height: Math.abs(e.clientY - y0) + 'px'}); }
+      if (e.type === 'pointerup' && x0 !== null) {
+        const rect = {x: Math.min(x0, e.clientX), y: Math.min(y0, e.clientY), w: Math.abs(e.clientX - x0), h: Math.abs(e.clientY - y0)};
+        x0 = null;
+        if (rect.w >= 8 && rect.h >= 6) done(rect); else r.style.display = 'none';
+      }
+      if (e.type === 'contextmenu') done(null);
+    };
+    ['pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mousemove', 'mouseup', 'click', 'dblclick', 'keydown', 'contextmenu'].forEach(t => window.addEventListener(t, h, true));
+  };
+  return true;
+}
+"""
+
+
+async def _handle_crop(page, reader, log):
+    """If you dragged a box over the photo, read the text in it. -> {'target', 'inv', 'text', 'note'} or None."""
+    try:
+        req = await page.evaluate("() => { const r = window.__chimeraCropReq; window.__chimeraCropReq = null; return r || null; }")
+    except Exception:
+        return None
+    if not req:
+        return None
+    vw = await page.evaluate("() => [innerWidth, innerHeight]")
+    clip = {"x": max(0, req["x"]), "y": max(0, req["y"]),
+            "width": max(1, min(req["w"], vw[0] - req["x"])), "height": max(1, min(req["h"], vw[1] - req["y"]))}
+    # Chimera's own boxes are hidden for the moment the picture is taken, in case they cover part of the photo
+    await page.evaluate("() => document.querySelectorAll('#chimera-panel, #chimera-review').forEach(b => b.style.visibility = 'hidden')")
+    try:
+        await page.wait_for_timeout(60)
+        png = await page.screenshot(clip=clip)
+    finally:
+        await page.evaluate("() => document.querySelectorAll('#chimera-panel, #chimera-review').forEach(b => b.style.visibility = '')")
+    if reader is None:
+        return {"target": req["target"], "inv": "", "text": "", "note": "Reading from the photo isn't set up."}
+    try:
+        text, how = await reader(png)
+    except Exception as e:
+        log(f"Couldn't read the area you marked: {e}", "warn")
+        return {"target": req["target"], "inv": "", "text": "", "note": f"Couldn't read it: {e}"}
+    try:
+        import screen_text as SCR
+        inv, cleaned = SCR.invoice_in(text)
+    except ImportError:
+        cleaned = " ".join((text or "").split())
+        import bill_cancel_store
+        inv = bill_cancel_store.norm_invoice(cleaned)
+    note = (f"Read by {how} — check it." if inv else
+            f"Read by {how}: “{cleaned[:60]}” — no whole invoice number in it. Mark just the number, bigger, or type it." if cleaned else
+            f"{how} found no text there — mark the number again, or type it.")
+    log(f"✂ {('read ' + inv) if inv else 'no invoice number'} ({how}).")
+    return {"target": req["target"], "inv": inv or cleaned, "text": cleaned, "note": note, "ok": bool(inv)}
+
+
+async def browse(page, day, chats, log, cancelled, timeout_s=3600, reader=None):
     """Opens the first group at the day, shows Chimera's box and waits for Done / Cancel (or Stop in Chimera).
     -> {'done': bool, 'entries': [{inv, terr, data_id, chat, time, sender}]}"""
     cur = chats[0]
@@ -755,6 +864,7 @@ async def browse(page, day, chats, log, cancelled, timeout_s=3600):
     log(f"WhatsApp is open on {cur} at {day}. Waiting for you (type the numbers in Chimera's box inside WhatsApp, then Done).")
     saved = []
     await page.evaluate(PANEL_JS, [day, chats, cur, saved, note])
+    await page.evaluate(CROP_JS)
     t0 = time.time()
     while time.time() - t0 < timeout_s:
         if cancelled():
@@ -771,6 +881,7 @@ async def browse(page, day, chats, log, cancelled, timeout_s=3600):
             try:
                 await page.evaluate("() => { window.__chimera = null; window.__chimeraPickHook = false; }")
                 await page.evaluate(PANEL_JS, [day, chats, cur, saved, ""])
+                await page.evaluate(CROP_JS)
             except Exception:
                 pass
             continue
@@ -780,6 +891,12 @@ async def browse(page, day, chats, log, cancelled, timeout_s=3600):
             return {"done": False, "entries": []}
         if st.get("done"):
             return {"done": True, "entries": saved}
+        got = await _handle_crop(page, reader, log)
+        if got:
+            await page.evaluate("""(g) => { const S = window.__chimera, i = g.target.i; if (!S || !S.entries[i]) return;
+                if (g.inv) S.entries[i].inv = g.inv; S.entries[i].note = g.note; S.reading = null;
+                window.__chimeraRedraw && window.__chimeraRedraw(); }""", got)
+            continue
         cmd = st.get("cmd")
         if cmd and cmd.get("go"):
             await page.evaluate("() => { window.__chimera.cmd = null; }")
@@ -797,6 +914,26 @@ async def browse(page, day, chats, log, cancelled, timeout_s=3600):
 # ---------------------------------------------------------------------------
 REVIEW_JS = r"""
 ([items, i, note]) => {
+  // WhatsApp's photo viewer pulls focus back to itself (so a box of Chimera's got no cursor): Chimera's boxes keep
+  // focus — focus events inside them never reach WhatsApp, and WhatsApp can't move focus out while you type there
+  if (!window.__chimeraFocusGuard) {
+    window.__chimeraFocusGuard = true;
+    const ours = el => !!(el && el.closest && el.closest('#chimera-panel, #chimera-review'));
+    // focus events (Chimera's boxes don't use them): WhatsApp never sees focus moving into, inside or out of our box
+    ['focusin', 'focusout', 'focus', 'blur'].forEach(t => window.addEventListener(t, e => {
+      if (ours(e.target) || ours(e.relatedTarget)) e.stopImmediatePropagation(); }, true));
+    // a click into one of our boxes always puts the cursor there, even if WhatsApp blocks the mouse-down
+    ['mousedown', 'pointerdown'].forEach(t => window.addEventListener(t, e => {
+      const el = e.target && e.target.closest && e.target.closest('#chimera-panel input, #chimera-panel textarea, #chimera-panel select, ' +
+                                                                   '#chimera-review input, #chimera-review textarea');
+      if (el) setTimeout(() => { if (document.activeElement !== el) { window.__chimeraLetFocus = true; el.focus(); window.__chimeraLetFocus = false; } }, 0);
+    }, true));
+    const f = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function (...a) {
+      if (ours(document.activeElement) && !ours(this) && !window.__chimeraLetFocus) return;   // keep the cursor in Chimera's box
+      return f.apply(this, a);
+    };
+  }
   const S = window.__chimeraR = window.__chimeraR || {values: {}, cmd: null};
   S.i = i; S.items = items;
   let box = document.getElementById('chimera-review'); if (box) box.remove();
@@ -817,7 +954,8 @@ REVIEW_JS = r"""
       <div style="font-size:13px;"><b>${esc(it.chat)}</b><br><span style="color:#555;">${esc(it.sender || '')} · ${esc(it.day)} ${esc(it.time || '')}</span></div>
       ${note ? `<div style="font-size:12.5px;background:#fff6e5;color:#6b4a00;border-radius:6px;padding:6px 8px;">${esc(note)}</div>` : ''}
       <div style="font-size:12.5px;color:#555;">Chimera read: <span style="font-family:Consolas,monospace;color:#B5121B;">${esc(it.read || 'nothing')}</span></div>
-      <input data-inv value="${esc(v.inv)}" placeholder="INV/1000/…" ${v.skip ? 'disabled' : ''} style="padding:8px;border:1px solid ${bad ? '#B5121B' : '#ccc'};border-radius:6px;font-family:Consolas,monospace;font-size:14px;">
+      <div style="display:flex;gap:6px;"><input data-inv value="${esc(v.inv)}" placeholder="INV/1000/…" ${v.skip ? 'disabled' : ''} style="flex:1;min-width:0;padding:8px;border:1px solid ${bad ? '#B5121B' : '#ccc'};border-radius:6px;font-family:Consolas,monospace;font-size:14px;">
+        <button data-crop ${v.skip ? 'disabled' : ''} title="Read from photo: drag a box around the number on the photo" style="padding:0 10px;border:1px solid #B5121B;color:#B5121B;background:#fff;border-radius:6px;cursor:pointer;white-space:nowrap;">${S.reading ? 'Reading…' : '✂ Read'}</button></div>
       ${bad ? '<div style="font-size:11.5px;color:#B5121B;">Type the whole number, like INV/1000/496/80/495/001238</div>' : ''}
       <input data-terr value="${esc(v.terr)}" placeholder="Territory (optional)" ${v.skip ? 'disabled' : ''} style="padding:7px;border:1px solid #ccc;border-radius:6px;">
       <label style="font-size:13px;display:flex;gap:6px;align-items:center;"><input type="checkbox" data-skip ${v.skip ? 'checked' : ''}> Not an invoice to cancel — skip it</label>
@@ -837,6 +975,8 @@ REVIEW_JS = r"""
     if (b.dataset.prev !== undefined) S.cmd = {go: i - 1};
     if (b.dataset.next !== undefined) S.cmd = {go: i + 1};
     if (b.dataset.photo !== undefined) S.cmd = {photo: true};
+    if (b.dataset.crop !== undefined && window.__chimeraCropStart) { S.reading = true; b.textContent = 'Reading…';
+      window.__chimeraCropCancel = () => { S.reading = false; b.textContent = '✂ Read'; }; window.__chimeraCropStart({box: 'review', id: it.id}); }
     if (b.dataset.done !== undefined) S.cmd = {done: true};
     if (b.dataset.cancel !== undefined) S.cmd = {cancel: true}; });
   box.addEventListener('mousedown', e => { if (!e.target.closest('[data-drag]')) return;
@@ -878,11 +1018,12 @@ async def _show_item(page, it, cur_chat, open_photo=True):
         return cur_chat, str(e)
 
 
-async def review(page, items, log, cancelled, timeout_s=3600):
+async def review(page, items, log, cancelled, timeout_s=3600, reader=None):
     """items: [{id, chat, data_id, day, time, sender, read, guess, terr}] -> {'done', 'values': {id: {inv, terr, skip}}}"""
     i, cur = 0, None
     cur, note = await _show_item(page, items[0], cur)
     await page.evaluate(REVIEW_JS, [items, 0, note])
+    await page.evaluate(CROP_JS)
     log(f"WhatsApp is showing photo 1 of {len(items)} ({items[0]['chat']}). Type its number in Chimera's box.")
     t0, values = time.time(), {}
     while time.time() - t0 < timeout_s:
@@ -900,8 +1041,15 @@ async def review(page, items, log, cancelled, timeout_s=3600):
             try:
                 await page.evaluate("(v) => { window.__chimeraR = {values: v, cmd: null}; }", values)
                 await page.evaluate(REVIEW_JS, [items, i, ""])
+                await page.evaluate(CROP_JS)
             except Exception:
                 pass
+            continue
+        got = await _handle_crop(page, reader, log)
+        if got:
+            await page.evaluate("""(g) => { const S = window.__chimeraR; if (!S) return; S.reading = false;
+                const v = S.values[g.target.id] = S.values[g.target.id] || {inv: '', terr: '', skip: false}; if (g.inv) v.inv = g.inv; }""", got)
+            await page.evaluate(REVIEW_JS, [items, i, got["note"]])
             continue
         cmd = (st or {}).get("cmd")
         if not cmd:

@@ -49,6 +49,8 @@ list(Object.keys(CHATS));
 const search = document.querySelector('#side [contenteditable]');
 search.addEventListener('input', () => { const q = search.innerText.trim().toLowerCase();
   list(Object.keys(CHATS).filter(c => c.toLowerCase().includes(q))); });
+// like WhatsApp's photo viewer: while it's open, focus anywhere else is pulled back to it
+document.addEventListener('focusin', e => { const v = document.getElementById('viewer'); if (v && !v.contains(e.target)) v.focus(); }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') ['tray', 'menu', 'rxlist', 'picker', 'viewer'].forEach(id => { const x = document.getElementById(id); if (x) x.remove(); }); });
 function closePop() { ['tray', 'menu', 'rxlist', 'picker'].forEach(id => { const x = document.getElementById(id); if (x) x.remove(); }); }
 function rows() {
@@ -78,7 +80,7 @@ function render(keep) {
   box.querySelectorAll('[data-menu]').forEach(b => b.onclick = (e) => { e.stopPropagation(); menu(+b.dataset.menu); });
   box.querySelectorAll('[data-rx]').forEach(b => b.onclick = (e) => { e.stopPropagation(); rxList(+b.dataset.rx); });
   box.querySelectorAll('img[data-i]').forEach(im => im.onclick = () => { const v = document.createElement('div'); v.id = 'viewer';
-    v.innerHTML = `<img src="${im.src}" width="800" height="1000">`; document.body.appendChild(v); });
+    v.innerHTML = `<img src="${im.src}" width="800" height="1000">`; v.tabIndex = -1; document.body.appendChild(v); v.focus(); });
 }
 function openChat(name) {
   current = name; const msgs = CHATS[name]; start = Math.max(0, msgs.length - 6);

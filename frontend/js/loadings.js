@@ -739,7 +739,8 @@ function alQtyStep() {
     <div id="al-err"></div>`,
     footer: `<button class="btn-outline" id="al-back2">Back</button>
       <button class="btn-outline" id="al-go">${AL.dry ? "Dry run: fill SFA's page…" : "Create loading in SFA…"}</button>
-      <button class="btn-primary" id="al-now" title="Skips the summary and the check box — Chimera starts straight away with these quantities">${AL.dry ? "Fill it now (no more questions)" : "Create it now (no more questions)"}</button>` });
+      <button class="btn-primary" id="al-now" title="Skips the summary and the check box — Chimera starts straight away with these quantities">${AL.dry ? "Fill it now (no more questions)" : "Create it now (no more questions)"}</button>
+      ${AL.dry ? "" : `<button class="btn-primary" id="al-all-in" title="Creates the loading, then prepares and confirms it in SFA — no summary, no check box, no Approve loadings">Create &amp; confirm in SFA (no more steps)</button>`}` });
   const recalc = () => {
     let tq = 0, ta = 0; const bad = [];
     document.querySelectorAll(".al-q").forEach(inp => {
@@ -754,6 +755,7 @@ function alQtyStep() {
       : tq <= 0 ? `<div class="problem-box">Enter at least one quantity.</div>` : "";
     document.getElementById("al-go").disabled = !!bad.length || tq <= 0;
     document.getElementById("al-now").disabled = !!bad.length || tq <= 0;
+    const ai = document.getElementById("al-all-in"); if (ai) ai.disabled = !!bad.length || tq <= 0;
     return { tq, ta };
   };
   document.querySelector(".al-table").addEventListener("input", recalc);
@@ -769,6 +771,8 @@ function alQtyStep() {
   document.getElementById("al-back2").onclick = () => alFieldsStep();
   document.getElementById("al-go").onclick = () => alConfirm(recalc());
   document.getElementById("al-now").onclick = () => { const t = recalc(); if (t.tq > 0 && !document.getElementById("al-now").disabled) alCreate(); };
+  const ai = document.getElementById("al-all-in");
+  if (ai) ai.onclick = () => { const t = recalc(); if (t.tq > 0 && !ai.disabled) alCreate(true); };
   recalc();
 }
 
@@ -787,7 +791,7 @@ function alConfirm(t) {
   document.getElementById("al-yes").onclick = alCreate;
 }
 
-async function alCreate() {
+async function alCreate(andConfirm) {
   const qty = Object.fromEntries(AL.products.filter(p => p.qty > 0).map(p => [p.key || p.code, p.qty]));   // key = code@price (same code can repeat)
   document.getElementById("modal-body").innerHTML = `<p><span class="spinner"></span> ${AL.dry ? "Filling SFA's Add Loading page (dry run)…" : "Creating the loading in SFA…"}</p>`;
   document.getElementById("modal-footer").innerHTML = "";
@@ -798,12 +802,29 @@ async function alCreate() {
   if (!r.ok) {
     alResult(r.unconfirmed ? "Not confirmed — check SFA" : r.blocked ? "Not saved" : "Couldn't add the loading", `<div class="problem-box">${esc(r.message)}</div>
       ${r.screenshot ? `<div class="section-title">SFA page</div><div class="ap-shot" id="al-shot"></div>` : ""}`, true);
+  } else if (andConfirm && r.saved) {
+    await alConfirmNow(r);
   } else {
     alResult(r.dry_run ? "Dry run done" : "Loading created", `<div class="ok-box">${esc(r.message)}</div>
       ${r.screenshot ? `<div class="section-title">${r.dry_run ? "SFA's page, filled (not saved)" : "SFA's page before SAVE"}</div><div class="ap-shot" id="al-shot"></div>` : ""}
-      ${r.saved ? `<p><button class="btn-primary btn-small" id="al-prep">Prepare it for approval now</button></p>` : ""}`);
+      ${r.saved ? `<p style="display:flex;gap:8px;"><button class="btn-outline btn-small" id="al-prep">Prepare it for approval now</button>
+        <button class="btn-primary btn-small" id="al-conf" title="Prepares this distributor and confirms only this loading in SFA">Confirm it in SFA now</button></p>` : ""}`);
     const pr = document.getElementById("al-prep"); if (pr) pr.onclick = () => { closeModal(true); startLdPrepare([AL.id]); };
+    const cf = document.getElementById("al-conf"); if (cf) cf.onclick = () => alConfirmNow(r);
   }
   if (r.screenshot) API().get_image_b64(r.screenshot).then(b64 => { const box = document.getElementById("al-shot"); if (box && b64) box.innerHTML = `<img src="data:image/png;base64,${b64}">`; });
+}
+// Create & confirm in SFA: the loading just saved is prepared and confirmed straight away (only that loading)
+async function alConfirmNow(created) {
+  openModal({ title: `Confirming in SFA — ${AL.d.name}`, body: `<div class="ok-box">${esc(created.message)}</div>
+    <p><span class="spinner"></span> Saved. Now Chimera reads it on View Loadings and confirms loading <b>${esc(created.number || "")}</b> in SFA…
+      (if another loadings job is running, it waits for it).</p>`, footer: "" });
+  AU.busyModal = true;
+  let c; try { c = await API().confirm_added_loading(AL.id, created.number || ""); } catch (x) { c = { ok: false, message: String(x) }; } finally { AU.busyModal = false; }
+  loadLoadings(); if (typeof refreshBell === "function") refreshBell();
+  alResult(c.ok ? "Loading created and confirmed" : "Created — not confirmed",
+    `<div class="ok-box">${esc(created.message)}</div>
+     <div class="${c.ok ? "ok-box" : "problem-box"}"><b>${c.ok ? "Confirmed in SFA:" : "Confirm:"}</b> ${esc(c.message)}</div>
+     ${c.ok ? `<p class="hint">The rep still has to accept it in the SFA mobile app before SFA allows the next loading.</p>` : ""}`);
 }
 window.openAddLoading = openAddLoading;

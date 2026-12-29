@@ -5,3 +5,11 @@ reportlab>=4.0.0
 playwright>=1.40.0
 pypdfium2>=4.30
 pillow>=10.0
+# Bill Cancellation › ✂ Read from photo: Windows' own text recognition (Windows only)
+winrt-runtime>=2.0; sys_platform == "win32"
+winrt-Windows.Media.Ocr>=2.0; sys_platform == "win32"
+winrt-Windows.Graphics.Imaging>=2.0; sys_platform == "win32"
+winrt-Windows.Storage.Streams>=2.0; sys_platform == "win32"
+winrt-Windows.Foundation>=2.0; sys_platform == "win32"
+winrt-Windows.Foundation.Collections>=2.0; sys_platform == "win32"
+winrt-Windows.Globalization>=2.0; sys_platform == "win32"

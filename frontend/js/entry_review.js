@@ -106,3 +106,138 @@ async function reviewBeforeGenerate(day, kinds) {
   });
 }
 window.reviewBeforeGenerate = reviewBeforeGenerate;
+
+// ---------------------------------------------------------------- territory by territory (Rebuild & preview)
+// Rebuild & preview › "Choose invoices to leave out first": each territory's invoices and sales orders with tick
+// boxes (ticked = in the reports). Same leave-out list as Review entries above, so both always agree; a bill left
+// out also leaves out its SKU lines. opts: requestId (an automatic run waiting), goLabel(n) for the main button,
+// onDone(result), onBack() (Back button), onCancel().
+const TR = { data: null };
+const TR_TABS = [["invoices", "Invoices"], ["sales_orders", "Sales orders"]];
+
+async function openTerritoryReview(day, kinds, opts = {}) {
+  Object.assign(TR, { day, kinds, opts, data: null, q: "", terr: null, tab: "invoices" });
+  openModal({ title: `Leave out entries — ${day}`, size: "xl",
+    body: `<div id="tr-body"><span class="spinner"></span> Loading the day's invoices and sales orders…</div>`,
+    footer: `<div class="grow" id="tr-sum"></div>
+      <button class="btn-outline" id="tr-back">${opts.onBack ? "Back" : opts.requestId ? "Later" : "Cancel"}</button>
+      <button class="btn-primary" id="tr-go" disabled>Rebuild</button>` });
+  document.getElementById("tr-back").onclick = () => { closeModal(); if (opts.onBack) opts.onBack(); else if (opts.onCancel) opts.onCancel(); };
+  document.getElementById("tr-go").onclick = trSubmit;
+  try { TR.data = await API().get_entry_review(day, [...new Set([...(kinds || []), "early"])]); }
+  catch (e) { document.getElementById("tr-body").innerHTML = `<p class="error">${esc(String(e))}</p>`; return; }
+  const bills = trBills();
+  if (!bills.length) {
+    document.getElementById("tr-body").innerHTML = `<p class="hint">No invoices or sales orders downloaded for ${esc(day)} yet —
+      nothing to leave out. Use “Download fresh from SFA first”, or go on and rebuild.</p>`;
+  }
+  TR.tab = bills.some(r => r.dataset === "invoices") ? "invoices" : "sales_orders";
+  const flagged = bills.find(r => r.dataset === TR.tab && r.why);
+  TR.terr = flagged ? flagged.territory : null;
+  document.getElementById("tr-go").disabled = false;
+  if (bills.length) trDraw(); else trFoot();
+}
+window.openTerritoryReview = openTerritoryReview;
+
+function trAll() { return TR.data ? TR.data.tabs.flatMap(t => t.rows.map(r => Object.assign(r, { dataset: t.dataset }))) : []; }
+function trBills() { return trAll().filter(r => r.kind === "bill"); }
+function trCascade(row) {            // its SKU lines go with it (and a whole return's return-note lines)
+  if (row.note && !row.pair) return;
+  trAll().forEach(r => { if (r.kind === "sku" && (r.no === row.no || (row.pair && r.no === row.pair))) r.on = row.on; });
+}
+const trMoney = (n) => "Rs " + Math.round(n || 0).toLocaleString();
+const trSum = (a) => a.reduce((s, r) => s + (r.amount || 0), 0);
+
+function trTerritories() {
+  const m = {};
+  trBills().filter(r => r.dataset === TR.tab).forEach(r => {
+    const k = r.territory || "(no territory)";
+    const t = m[k] = m[k] || { name: k, n: 0, out: 0, flagged: 0, amount: 0, on: 0 };
+    t.n++; t.amount += r.amount || 0;
+    if (!r.on) t.out++; else t.on += r.amount || 0;
+    if (r.why) t.flagged++;
+  });
+  return Object.values(m).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function trDraw() {
+  const el = document.getElementById("tr-body"); if (!el) return;
+  const terrs = trTerritories();
+  if (!TR.terr || !terrs.some(t => t.name === TR.terr)) TR.terr = terrs.length ? terrs[0].name : null;
+  const q = TR.q.trim().toLowerCase();
+  const shown = terrs.filter(t => !q || t.name.toLowerCase().includes(q));
+  const rows = trBills().filter(r => r.dataset === TR.tab && (r.territory || "(no territory)") === TR.terr);
+  const reps = [...new Set(rows.map(r => r.rep).filter(Boolean))];
+  const tabs = TR_TABS.filter(([d]) => trBills().some(r => r.dataset === d));
+  el.innerHTML = `
+    <div class="tr-top"><span class="hint">Ticked = counted in the reports. Untick the invoices that shouldn't count; every total is worked out again from the rest.</span>
+      <span class="seg">${tabs.map(([d, l]) => { const n = trBills().filter(r => r.dataset === d), o = n.filter(r => !r.on).length;
+        return `<button data-tab="${d}" class="${TR.tab === d ? "on" : ""}">${l} ${n.length}${o ? ` · ${o} out` : ""}</button>`; }).join("")}</span></div>
+    <div class="tr-grid">
+      <div class="tr-side"><input id="tr-q" placeholder="Search territory" value="${esc(TR.q)}">
+        <div class="tr-list">${shown.map(t => `<div class="tr-t ${t.name === TR.terr ? "on" : ""}" data-t="${esc(t.name)}" tabindex="0">
+          <div class="tr-tn"><b>${esc(t.name)}</b>${t.out ? `<span class="tr-out">${t.out} out</span>` : t.flagged ? `<span class="tr-flag">⚠ ${t.flagged}</span>` : ""}</div>
+          <div class="hint">${t.n} ${TR.tab === "invoices" ? "invoice" : "order"}${t.n === 1 ? "" : "s"} · ${trMoney(t.amount)}</div></div>`).join("")
+          || '<div class="hint" style="padding:8px;">No territory matches.</div>'}</div></div>
+      <div class="tr-main">
+        <div class="tr-head"><span><b>${esc(TR.terr || "")}</b>${reps.length ? ` <span class="hint">· ${esc(reps.join(", "))}</span>` : ""}</span>
+          <span><button class="btn-outline btn-small" id="tr-tick">Tick all</button> <button class="btn-outline btn-small" id="tr-untick">Untick all</button></span></div>
+        <div class="tr-table"><table class="report-table compact"><thead><tr><th style="width:34px"></th><th>${TR.tab === "invoices" ? "INVOICE" : "SALES ORDER"}</th>
+          <th>TIME</th><th>CUSTOMER</th><th class="num">AMOUNT</th><th>CHIMERA NOTICED</th></tr></thead><tbody>${rows.map((r) => `
+          <tr class="${r.on ? "" : "out"} ${r.why ? "sus" : ""}"><td><input type="checkbox" data-key="${esc(r.key)}" ${r.on ? "checked" : ""}></td>
+            <td>${esc(r.no)}</td><td>${esc(r.time)}</td><td>${esc(r.outlet)}</td><td class="num">${trMoney(r.amount)}</td>
+            <td class="why">${r.why ? "⚠ " + esc(r.why) : ""}${r.earlier && !r.on ? `<span class="er-earlier">Left out earlier today</span>` : ""}${r.note ? `<div class="er-note">ℹ ${esc(r.note)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
+        <div class="tr-impact" id="tr-impact"></div>
+      </div></div>
+    <p class="hint" style="margin:8px 0 0;">Leaving out an invoice or order also leaves out its SKU lines, so every report agrees. Nothing is deleted in SFA or Chimera;
+      it stays out of this day's reports for the rest of the day (tick it back any time).</p>`;
+  el.querySelectorAll(".seg button[data-tab]").forEach(b => b.onclick = () => { TR.tab = b.dataset.tab; TR.terr = null; trDraw(); });
+  const qi = el.querySelector("#tr-q");
+  qi.oninput = (e) => { TR.q = e.target.value; const p = e.target.selectionStart; trDraw(); const n = document.getElementById("tr-q"); n.focus(); n.setSelectionRange(p, p); };
+  el.querySelectorAll(".tr-t").forEach(t => { const pick = () => { TR.terr = t.dataset.t; trDraw(); };
+    t.onclick = pick; t.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } }; });
+  const setAll = (v) => { rows.forEach(r => { r.on = v; trCascade(r); }); trDraw(); };
+  el.querySelector("#tr-tick").onclick = () => setAll(true);
+  el.querySelector("#tr-untick").onclick = () => setAll(false);
+  el.querySelectorAll("tbody input[data-key]").forEach(c => c.onchange = () => {
+    const r = rows.find(x => x.key === c.dataset.key); if (!r) return; r.on = c.checked; trCascade(r); trDraw(); });
+  trImpact(rows); trFoot();
+}
+
+function trImpact(rows) {
+  const box = document.getElementById("tr-impact"); if (!box) return;
+  const all = trBills(), inv = all.filter(r => r.dataset === "invoices"), so = all.filter(r => r.dataset === "sales_orders");
+  const on = (a) => a.filter(r => r.on);
+  const cell = (label, a, money = true) => `<div><div class="hint">${label}</div><div>${money ? trMoney(trSum(a)) : a.length}${on(a).length < a.length
+    ? ` → <b>${money ? trMoney(trSum(on(a))) : on(a).length}</b>` : ""}</div></div>`;
+  box.innerHTML = `<div class="tr-imp-t">What the reports will use</div><div class="tr-imp-g">
+    ${cell(esc(TR.terr || ""), rows)}
+    ${inv.length ? cell("All territories · invoices", inv) : ""}
+    ${inv.length ? cell("Invoices", inv, false) : ""}
+    ${so.length ? cell("Sales orders", so, false) : ""}</div>`;
+}
+
+function trFoot() {
+  const out = trBills().filter(r => !r.on);
+  const per = {}; out.forEach(r => { const k = r.territory || "(no territory)"; per[k] = (per[k] || 0) + 1; });
+  const s = document.getElementById("tr-sum");
+  if (s) s.innerHTML = out.length ? `<b>${out.length}</b> left out (${Object.entries(per).map(([t, n]) => `${esc(t)} ${n}`).join(", ")}) · remembered for the rest of the day`
+    : "Every invoice and order will be used.";
+  const go = document.getElementById("tr-go");
+  const kept = trBills().filter(r => r.dataset === "invoices" && r.on).length;
+  if (go) go.textContent = TR.opts.goLabel ? TR.opts.goLabel(kept, out.length) : (out.length ? `Rebuild without ${out.length}` : "Rebuild");
+}
+
+async function trSubmit() {
+  const go = document.getElementById("tr-go"); if (go) { go.disabled = true; go.textContent = "Saving…"; }
+  let r = { ok: true };
+  if (TR.data) {
+    const rows = trAll().map(x => ({ kind: x.kind, key: x.key, on: !!x.on, why: x.why || "" }));
+    try { r = await API().submit_entry_review(TR.day, rows, TR.opts.requestId || null, TR.data.kinds); }
+    catch (e) { r = { ok: false, message: String(e) }; }
+  } else if (TR.opts.requestId) {
+    try { r = await API().submit_entry_review(TR.day, [], TR.opts.requestId, TR.kinds); } catch (e) { r = { ok: false, message: String(e) }; }
+  }
+  closeModal();
+  if (TR.opts.onDone) TR.opts.onDone(r);
+}

@@ -171,6 +171,9 @@ function openRebuild(j) {
     <div id="rb-msg"></div>
     <p class="hint" style="margin-top:0;">${att ? "Builds today's rep attendance images again and opens the review: untick territories to leave out, then send."
       : `Builds ${day} reports of this job again and opens the preview.`} Nothing is sent until you approve it there.</p>
+    ${att ? "" : `<label class="rb-leave" id="rb-leave-row" style="display:none;"><input type="checkbox" id="rb-leave" ${SC.rbLeave ? "checked" : ""}>
+      <span><b>Choose invoices to leave out first</b> — go through each territory's invoices and sales orders and untick the ones
+        that shouldn't count. The reports are worked out again from the rest. <span class="hint" id="rb-leave-now"></span></span></label>`}
     <div class="rb-choice">
       <button class="btn-primary" id="rb-fast">Rebuild from the data already downloaded</button>
       <span class="hint">Fast (about 10–30 s) — SFA isn't opened. Use it after changing a setting, a style or entries to leave out.</span>
@@ -179,7 +182,20 @@ function openRebuild(j) {
     </div>`,
     footer: `<button class="btn-outline" onclick="closeModal()">Cancel</button>` });
   const msg = (h) => { document.getElementById("rb-msg").innerHTML = h; };
+  const leave = () => { const c = document.getElementById("rb-leave"); return !!(c && c.checked && SC.rbPlan && SC.rbPlan.has_bills); };
+  SC.rbPlan = null;
+  if (!att && typeof API().get_rebuild_plan === "function") API().get_rebuild_plan(j.id).then(p => {
+    if (!p || !p.ok || !p.has_bills) return;
+    SC.rbPlan = p;
+    const row = document.getElementById("rb-leave-row"); if (!row) return;
+    row.style.display = "";
+    const lo = p.left_out || {};
+    document.getElementById("rb-leave-now").textContent = lo.bills ? `${lo.bills} already left out for ${p.day} (`
+      + lo.territories.map(t => `${t.territory} ${t.bills}`).join(", ") + ")." : "";
+    document.getElementById("rb-leave").onchange = (e) => { SC.rbLeave = e.target.checked; };
+  }).catch(() => {});
   document.getElementById("rb-fast").onclick = async (e) => {
+    if (leave()) { const p = SC.rbPlan; closeModal(true); scLeaveOutThenRebuild(j, p); return; }   // pick first, then build
     const b = e.currentTarget; b.disabled = true; document.getElementById("rb-fresh").disabled = true;
     b.innerHTML = '<span class="spinner"></span> Building…';
     let r;
@@ -187,6 +203,7 @@ function openRebuild(j) {
     if (!r.ok) { b.disabled = false; document.getElementById("rb-fresh").disabled = false; b.textContent = "Rebuild from the data already downloaded";
       msg(`<div class="problem-box">${esc(r.message)}</div>`); return; }
     closeModal(true);
+    SH.pvRebuild = { job: j };
     if (r.kind === "rep_attendance") {                  // its own review: chats, images, untick rows, Send
       switchView("rep-attendance");
       if (typeof atSend === "function") await atSend(r.run_id);
@@ -197,7 +214,7 @@ function openRebuild(j) {
   };
   document.getElementById("rb-fresh").onclick = async () => {
     let r;
-    try { r = await API().rebuild_job_reports(j.id, true); } catch (err) { r = { ok: false, message: String(err) }; }
+    try { r = await API().rebuild_job_reports(j.id, true, leave()); } catch (err) { r = { ok: false, message: String(err) }; }
     if (!r.ok) { msg(`<div class="problem-box">${esc(r.message)}</div>`); return; }
     closeModal(true);
     if (r.open === "rep-attendance") {                  // waits for approval on the Rep Attendance screen
@@ -208,6 +225,25 @@ function openRebuild(j) {
     if (typeof openMonitor === "function") openMonitor();    // the preview opens by itself when the run ends
   };
 }
+
+// Rebuild & preview › "Choose invoices to leave out first": the territory picker, then build from what's kept
+function scLeaveOutThenRebuild(j, p) {
+  openTerritoryReview(p.day, p.kinds, {
+    goLabel: (kept, out) => out ? `Rebuild with ${kept} invoice${kept === 1 ? "" : "s"}` : "Rebuild with every invoice",
+    onBack: () => openRebuild(j),
+    onDone: async (res) => {
+      if (res && res.ok === false) { openModal({ title: "Couldn't save", body: `<div class="problem-box">${esc(res.message || "")}</div>` }); return; }
+      openModal({ title: `Rebuild & preview — ${j.name}`, body: `<p><span class="spinner"></span> Building the reports from the invoices you kept…</p>`, footer: "" });
+      let r; try { r = await API().rebuild_job_reports(j.id, false); } catch (err) { r = { ok: false, message: String(err) }; }
+      if (!r.ok) { openModal({ title: "Nothing built", body: `<div class="problem-box">${esc(r.message)}</div>`,
+        footer: `<button class="btn-outline" onclick="closeModal()">Close</button>` }); return; }
+      closeModal(true);
+      SH.pvRebuild = { job: j };
+      await openPreview(r.run_id);
+      if (typeof refreshBell === "function") refreshBell();
+    } });
+}
+window.scLeaveOutThenRebuild = scLeaveOutThenRebuild;
 
 // ---------------------------------------------------------------- job editor
 function openJobEditor(job) {

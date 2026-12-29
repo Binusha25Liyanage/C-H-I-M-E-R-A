@@ -29,6 +29,7 @@ import asyncio
 import json
 import os
 import re
+import tempfile
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -43,7 +44,7 @@ import sfa_config
 import sfa_store
 import whatsapp_sender as WS
 
-BC_VERSION = "2026-12-28a"          # the screen (bill_cancel.js) checks it matches
+BC_VERSION = "2026-12-28b"          # the screen (bill_cancel.js) checks it matches
 LOCK_LANE = "sales"
 LIVE = SA.LiveState("billcancel")
 _ACTIVE = {"loop": None, "browser": None, "thread": None}
@@ -679,7 +680,8 @@ def _browse(st, day, chats):
     async def fn(page):
         LIVE.step(0, "open", "done")
         LIVE.step(0, "you", "active")
-        return await BW.browse(page, day, chats, lambda m, lv="info": _log(m, lv, "WhatsApp"), LIVE.cancelled)
+        return await BW.browse(page, day, chats, lambda m, lv="info": _log(m, lv, "WhatsApp"), LIVE.cancelled,
+                               reader=crop_reader(st))
     res = _wa(fn, False)
     if res.get("stopped"):
         raise Cancelled()
@@ -696,6 +698,40 @@ def _browse(st, day, chats):
         msg += " Not added: " + "; ".join(problems) + "."
     LIVE.set(browse_ids=ids)
     return "done", msg
+
+
+def crop_reader(st=None):
+    """✂ Read from photo: -> async fn(png bytes) -> (text, who read it). Windows' own text recognition first (free,
+    offline); if it can't (not installed / nothing read) and a photo reader key is set, Claude or Gemini reads it."""
+    try:
+        import screen_text as SCR
+    except ImportError:                       # the helper file is missing: only the photo reader key can read
+        SCR = None
+    st = st or settings()
+
+    async def read(png):
+        ok, why = SCR.available() if SCR else (False, "screen_text.py is missing from the backend folder")
+        if ok:
+            try:
+                text = await SCR.windows_ocr(png)
+                if SCR.invoice_in(text)[0] or not IP.api_key(st["reader"]):
+                    return text, "Windows"
+            except Exception as e:
+                why = str(e)
+        if IP.api_key(st["reader"]):
+            path = os.path.join(tempfile.gettempdir(), f"chimera_crop_{int(time.time() * 1000)}.png")
+            with open(path, "wb") as f:
+                f.write(png)
+            try:
+                got = await asyncio.to_thread(read_photo, path, st)
+            finally:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            return str(got.get("invoice_no") or ""), IP.READERS.get(st["reader"], st["reader"]).split(" ")[0]
+        raise RuntimeError(why or "Nothing can read photos on this PC.")
+    return read
 
 
 def _review(ids=None):
@@ -715,7 +751,8 @@ def _review(ids=None):
     async def fn(page):
         LIVE.step(0, "open", "done")
         LIVE.step(0, "you", "active")
-        return await BW.review(page, items, lambda m, lv="info": _log(m, lv, "WhatsApp"), LIVE.cancelled)
+        return await BW.review(page, items, lambda m, lv="info": _log(m, lv, "WhatsApp"), LIVE.cancelled,
+                               reader=crop_reader())
     res = _wa(fn, False)
     if res.get("stopped"):
         raise Cancelled()
