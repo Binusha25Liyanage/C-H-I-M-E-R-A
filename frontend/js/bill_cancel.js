@@ -20,7 +20,7 @@ const bcShow = () => document.getElementById("bc-show").checked;
 const BC_DEFAULT_URLS = { invoice_url: "https://lakmee.salespro.lk/it/invoice",
                           return_index_url: "https://lakmee.salespro.lk/it/Invoice_Delivery_Return/index" };
 
-const BC_VERSION = "2026-12-28a";            // must match bill_cancel.BC_VERSION (screen and Python from the same update)
+const BC_VERSION = "2026-12-28b";            // must match bill_cancel.BC_VERSION (screen and Python from the same update)
 const BC_NEEDS = ["get_bill_cancel", "save_bill_cancel_settings", "start_bill_cancel", "stop_bill_cancel", "get_bill_cancel_day",
   "get_bill_cancel_request", "decide_bill_cancel", "add_bill_cancel_invoice", "untag_bill_cancel", "get_bill_cancel_run_log",
   "get_bill_cancel_message_image", "whatsapp_load_chats", "get_whatsapp_chat_list", "get_whatsapp_live"];
@@ -54,8 +54,9 @@ function bcReady() {
 
 function bcErrBox(msg) {
   return `<div class="problem-box"><b>Bill Cancellation couldn't load its data</b>, so its buttons can't work yet: ${esc(msg)}<br>
-    Check that every file from the update is in place — <code>backend\\bill_cancel.py</code>, <code>bill_cancel_store.py</code>,
-    <code>bill_cancel_wa.py</code>, <code>bill_cancel_sfa.py</code> and <code>backend\\api.py</code> — then close Chimera completely and start it again.</div>`;
+    Check that every file from the update is in place — in <code>backend\\</code>: <code>bill_cancel.py</code>, <code>bill_cancel_store.py</code>,
+    <code>bill_cancel_wa.py</code>, <code>bill_cancel_sfa.py</code>, <code>screen_text.py</code> and <code>api.py</code>; in <code>frontend\\js\\</code>:
+    <code>bill_cancel.js</code> — then close Chimera completely and start it again.</div>`;
 }
 function bcLoadError(msg) {
   BC.loadErr = msg;
@@ -460,7 +461,8 @@ function bcFindDraw() {
         <div class="bc-seg"><label class="${F.how === "auto" ? "on" : ""}"><input type="radio" name="bcf-how" value="auto" ${F.how === "auto" ? "checked" : ""}> Chimera reads the chat</label>
           <label class="${F.how === "self" ? "on" : ""}"><input type="radio" name="bcf-how" value="self" ${F.how === "self" ? "checked" : ""}> I'll look myself in WhatsApp</label></div>
         <span class="hint">${F.how === "auto" ? "Chimera scrolls the day, saves the invoice photos and lists them below."
-          : "Chimera opens the first group at this day in a WhatsApp window and stops there. Scroll, open photos and type the numbers in Chimera's box inside WhatsApp; press Done there and they appear below."}</span>
+          : "Chimera opens the first group at this day in a WhatsApp window and stops there. Scroll, open photos and type the numbers in Chimera's box inside WhatsApp — or press ✂ Read and drag a box around the number on the photo; press Done there and they appear below."}
+          ${F.how === "self" ? bcCropHint() : ""}</span>
         <div style="display:flex;gap:10px;align-items:center;justify-content:flex-end;flex-wrap:wrap;">
           ${F.how === "auto" ? `<label class="ds-show"><input type="checkbox" id="bcf-show" ${F.show ? "checked" : ""}> Show the browser</label>` : ""}
           <button class="btn-primary" id="bcf-search">${F.how === "auto" ? "Search WhatsApp" : "Open WhatsApp at this day"}</button></div>
@@ -484,6 +486,13 @@ function bcFindDraw() {
   const sh = document.getElementById("bcf-show"); if (sh) sh.onchange = () => { F.show = sh.checked; };
   document.getElementById("bcf-go").onclick = bcFindGo;
   if (F.data) bcFindRender(); else bcFindLoad();
+}
+
+function bcCropHint() {
+  const c = BC.data.crop || {}, k = BC.data.reader && BC.data.reader.key && BC.data.reader.key.set;
+  if (c.ok) return '<br><b>✂ Read:</b> Windows text recognition is ready.';
+  if (k) return `<br><b>✂ Read:</b> your ${esc(BC.data.reader.name)} key reads the area you mark` + (c.why ? ` (Windows text recognition: ${esc(c.why)})` : "") + ".";
+  return `<br><b>✂ Read:</b> <span class="error">${esc(c.why || "not available")}</span>`;
 }
 
 function bcFindRedrawGroups() {

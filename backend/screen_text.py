@@ -9,7 +9,7 @@ import io
 import re
 import sys
 
-_INV_RE = re.compile(r"^INV(?:/\d{1,10}){3,7}$")
+_INV_RE = re.compile(r"^(?:[A-Z]{2,8}/)?INV(?:/\d{1,10}){3,7}$")    # INV/… or e.g. SMMT/INV/…
 # letters text recognition often reads for digits on printed bills / phone screenshots
 _DIGIT = str.maketrans({"O": "0", "o": "0", "D": "0", "Q": "0", "I": "1", "l": "1", "i": "1", "L": "1", "|": "1", "!": "1",
                         "S": "5", "s": "5", "B": "8", "Z": "2", "z": "2", "G": "6", "T": "7"})
@@ -97,15 +97,18 @@ def invoice_in(text):
     # "INV" as read (INV / 1NV / lNV / INY / IMV), then digit groups split by / (spaces only around the slashes)
     g = r"[0-9OoDQIilL!SsBZzGT]+"
     grp = rf"{g}(?:\s*[/.:;-]\s*{g}){{2,7}}"
-    m = re.search(rf"[I1lL][NM][VY]\s*[/.:;-]?\s*({grp})", t)
-    tail = m.group(1) if m else None
+    m = re.search(rf"(?:([A-Za-z]{{2,8}})\s*[/|]\s*)?[I1lL][NM][VY]\s*[/.:;-]?\s*({grp})", t)
+    prefix = (m.group(1) or "").upper() if m else ""
+    if prefix in ("NO", "INV"):        # "Invoice No: INV/…" — not a prefix of the number
+        prefix = ""
+    tail = m.group(2) if m else None
     if tail is None:                                                     # the number without its INV part
         m = re.search(r"\d{3,}\s*/\s*\d+\s*/\s*\d+(?:\s*/\s*\d+)*", t)
         tail = m.group(0) if m else None
     if tail is None:
         return "", raw[:80]
     parts = [p.translate(_DIGIT) for p in re.split(r"\s*[/.:;-]\s*", tail) if p]
-    inv = "INV/" + "/".join(parts)
+    inv = (prefix + "/" if prefix else "") + "INV/" + "/".join(parts)
     if _INV_RE.match(inv):
         return inv, inv
     return "", raw[:80]

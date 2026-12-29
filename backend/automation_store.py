@@ -29,7 +29,7 @@ from datetime import date, datetime, timedelta
 import db
 
 FEEDS = {
-    "invoices": "Invoices (Van Selling)",
+    "invoices": "Invoices (all types)",
     "sales_orders": "Sales Orders (Pending)",
     "sku_van": "Outlet Wise SKU — Van Selling",
     "sku_pre": "Outlet Wise SKU — Pre Sales Order (Pending)",
@@ -159,9 +159,10 @@ def _date_filters():
 
 
 SEED_PROFILES = [
-    {"name": "Invoices - Van Selling", "feeds_into": "invoices", "url": "",
-     "filters": [{"label": "Invoice Type", "type": "dropdown", "value": "Van selling Invoice",
-                  "date_mode": "", "required": True}] + _date_filters()},
+    # every invoice type (Van selling, SMMT / modern trade…): Invoice Type left empty = SFA lists them all
+    {"name": "Invoices - all types", "feeds_into": "invoices", "url": "",
+     "filters": [{"label": "Invoice Type", "type": "dropdown", "value": "", "date_mode": "", "required": False}]
+     + _date_filters()},
     {"name": "Sales Orders - Pending", "feeds_into": "sales_orders", "url": "",
      "filters": [{"label": "Invoice Status", "type": "dropdown", "value": "Pending",
                   "date_mode": "", "required": True}] + _date_filters()},
@@ -232,8 +233,32 @@ def init_schema():
                         (p["name"], p["url"], p["feeds_into"], 1, i, json.dumps(p["filters"]),
                          "Starter profile — check the URL and use 'Detect filters' to confirm the labels.",
                          datetime.now().isoformat(timespec="seconds")))
+    _invoices_all_types(cur)
     conn.commit()
     conn.close()
+
+
+def _invoices_all_types(cur):
+    """Once: the starter Invoices download asked SFA for 'Van selling Invoice' only, so other invoice types (SMMT /
+    modern trade…) never reached Chimera. Its Invoice Type filter is left empty so SFA lists every type. Only the
+    starter value is changed — a filter you set to something else yourself is kept."""
+    if cur.execute("SELECT 1 FROM automation_settings WHERE key='invoices_all_types_done'").fetchone():
+        return
+    for pid, name, filters in cur.execute("SELECT id, name, filters FROM sfa_profiles WHERE feeds_into='invoices'").fetchall():
+        try:
+            fs = json.loads(filters or "[]")
+        except ValueError:
+            continue
+        changed = False
+        for f in fs:
+            if (f.get("label") or "").strip().lower() == "invoice type" and \
+                    str(f.get("value") or "").strip().lower() == "van selling invoice":
+                f["value"], f["required"], changed = "", False, True
+        if changed:
+            cur.execute("UPDATE sfa_profiles SET filters=?, name=?, updated_at=? WHERE id=?",
+                        (json.dumps(fs), "Invoices - all types" if name == "Invoices - Van Selling" else name,
+                         datetime.now().isoformat(timespec="seconds"), pid))
+    cur.execute("INSERT OR REPLACE INTO automation_settings (key, value) VALUES ('invoices_all_types_done', '1')")
 
 
 # ---------------------------------------------------------------------------

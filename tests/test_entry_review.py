@@ -185,6 +185,40 @@ class EntryReviewTest(unittest.TestCase):
             ER.WAIT_SCHEDULED_S = old
         self.assertEqual(ER.waiting(), [])
 
+    def test_left_out_per_territory(self):
+        """Rebuild & preview's picker: what's left out, territory by territory; totals use the rest."""
+        self.assertEqual(ER.left_out_by_territory(DAY), {"bills": 0, "amount": 0, "territories": []})
+        before = sum(b["amount"] or 0 for b in DR.get_bills(DAY)[0])
+        ER.save(DAY, [{"kind": "bill", "key": "INV2", "on": False, "why": ""},
+                      {"kind": "bill", "key": "INV3", "on": False, "why": ""},
+                      {"kind": "bill", "key": "SO1", "on": False, "why": "test"}])
+        lo = ER.left_out_by_territory(DAY)
+        self.assertEqual(lo["bills"], 3)
+        self.assertEqual(lo["territories"][0], {"territory": "Galle", "bills": 2, "amount": 26000})
+        self.assertEqual(lo["territories"][1]["territory"], "TEST TERRITORY")
+        after = DR.get_bills(DAY)[0]
+        self.assertNotIn("INV2", {b["bill_no"] for b in after})
+        self.assertAlmostEqual(before - sum(b["amount"] or 0 for b in after), 26000 + 500)
+
+    def test_rebuild_can_ask_whatever_the_setting(self):
+        """'Choose invoices to leave out first' on a fresh download: the run waits for you even with the review off."""
+        import sfa_automation as SA
+        seen = {}
+        real = ER.wait_for
+
+        def answer(rid, trigger, cancelled=lambda: False, poll_s=2.0):
+            seen["live"] = SA.LIVE.snapshot().get("entry_review")
+            ER.finish_request(rid, "done")
+            return real(rid, trigger, cancelled, 0.01)
+        ER.wait_for = answer
+        try:
+            self.assertIsNone(SA._review_entries(DAY, ["pivot"], "manual"))         # setting off: doesn't ask
+            self.assertNotIn("live", seen)
+            self.assertIsNone(SA._review_entries(DAY, ["pivot"], "manual", force=True))
+            self.assertTrue(seen["live"]["by_territory"])
+        finally:
+            ER.wait_for = real
+
 
 if __name__ == "__main__":
     unittest.main()

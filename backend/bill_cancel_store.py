@@ -59,7 +59,7 @@ DEFAULTS = {
     "invoice_url": BASE + "/it/invoice",
     "return_index_url": BASE + "/it/Invoice_Delivery_Return/index",
 }
-INV_RE = re.compile(r"^INV(?:/\d{1,10}){3,7}$")
+INV_RE = re.compile(r"^(?:[A-Z]{2,8}/)?INV(?:/\d{1,10}){3,7}$")     # INV/… or e.g. SMMT/INV/… (every invoice type)
 
 
 def _now():
@@ -229,7 +229,8 @@ def save_settings(values):
 # Text helpers
 # ---------------------------------------------------------------------------
 def norm_invoice(s):
-    """'inv / 1000/496/80/495/001238 ' -> 'INV/1000/496/80/495/001238' ('' if it isn't shaped like one)."""
+    """'inv / 1000/496/80/495/001238 ' -> 'INV/1000/496/80/495/001238'; 'smmt/inv/1000/…' -> 'SMMT/INV/1000/…'
+    ('' if it isn't shaped like one)."""
     t = re.sub(r"\s+", "", str(s or "")).upper().replace("\\", "/").replace("|", "/")
     t = t.replace("INV-", "INV/")
     return t if INV_RE.match(t) else ""

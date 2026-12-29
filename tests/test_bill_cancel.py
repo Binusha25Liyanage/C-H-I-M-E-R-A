@@ -88,6 +88,11 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(BS.norm_invoice("INV / 1000 / 4 / 8 / 9 / 12"), "INV/1000/4/8/9/12")
         self.assertEqual(BS.norm_invoice("INV/1000/4?6/80/495/001238"), "")
         self.assertEqual(BS.norm_invoice("SO/1000/1/2/3/4"), "")
+        # every invoice type, whatever its number looks like (e.g. SMMT / modern trade)
+        self.assertEqual(BS.norm_invoice("smmt/inv/1000/506/38/505/00003"), "SMMT/INV/1000/506/38/505/00003")
+        import screen_text as SCR
+        self.assertEqual(SCR.invoice_in("SMMT / INV / 1000/506/38/505/0OOO2")[0], "SMMT/INV/1000/506/38/505/00002")
+        self.assertEqual(SCR.invoice_in("Invoice No: INV/1000/164/20/77/005009")[0], "INV/1000/164/20/77/005009")
 
     def test_cancel_words(self):
         words = BS.DEFAULTS["cancel_words"]
@@ -154,6 +159,70 @@ class ReadingTest(unittest.TestCase):
         BS.save_settings({"every_photo": False})
         self.assertFalse(BS.settings()["every_photo"])
         BS.save_settings({"every_photo": True})
+
+    def test_number_from_a_cropped_area(self):
+        """✂ Read: what text recognition reads -> the invoice number, with the usual mix-ups fixed."""
+        import screen_text as SCR
+        cases = {"INVOICE NO   INV/1000/517/9/511/000039   ROUTE": "INV/1000/517/9/511/000039",
+                 "INV/1000/5l5/28/514/OOO259": "INV/1000/515/28/514/000259",
+                 "Invoice No: INV/1000/164/20/77/005009\nGross Amount: 3,408.00": "INV/1000/164/20/77/005009",
+                 "INV / 1000 / 503 / 23 / 502 / 000860": "INV/1000/503/23/502/000860",
+                 "1NV\\1000\\500\\64\\499\\001088": "INV/1000/500/64/499/001088",
+                 "1000/517/9/511/000034": "INV/1000/517/9/511/000034"}
+        for text, want in cases.items():
+            self.assertEqual(SCR.invoice_in(text)[0], want, text)
+        self.assertEqual(SCR.invoice_in("INVOICE DATE 2026-12-28"), ("", "INVOICE DATE 2026-12-28"))
+        self.assertEqual(SCR.invoice_in(""), ("", ""))
+
+    def test_windows_text_recognition_calls(self):
+        """The Windows reader, with stand-ins for Windows' text recognition (this test machine isn't Windows)."""
+        import asyncio
+        import types
+        import screen_text as SCR
+        seen = {}
+
+        class Op:                                   # a Windows async operation
+            def __init__(self, v):
+                self.v = v
+
+            def __await__(self):
+                yield from ()
+                return self.v
+
+        class Stream:
+            def write_async(self, data):
+                seen["bytes"] = len(data)
+                return Op(len(data))
+
+            def seek(self, n):
+                seen["seek"] = n
+
+        class Decoder:
+            @staticmethod
+            def create_async(stream):
+                return Op(Decoder())
+
+            def get_software_bitmap_async(self):
+                return Op("bitmap")
+
+        class Engine:
+            @staticmethod
+            def try_create_from_user_profile_languages():
+                return Engine()
+
+            def recognize_async(self, bmp):
+                seen["bmp"] = bmp
+                return Op(types.SimpleNamespace(lines=[types.SimpleNamespace(text="INVOICE NO"),
+                                                       types.SimpleNamespace(text="INV/1000/517/9/511/000039")]))
+        fake = (Engine, Decoder, types.SimpleNamespace(convert=lambda b, f: b + "-bgra"), types.SimpleNamespace(BGRA8=87),
+                Stream, object, None)
+        with mock.patch.object(SCR, "_winrt", return_value=fake), mock.patch.object(SCR.sys, "platform", "win32"):
+            self.assertEqual(SCR.available(), (True, ""))
+            text = asyncio.run(SCR.windows_ocr(_png((255, 255, 255), "x")))
+        self.assertEqual(text, "INVOICE NO\nINV/1000/517/9/511/000039")
+        self.assertEqual((seen["seek"], seen["bmp"]), (0, "bitmap-bgra"))
+        with mock.patch.object(SCR, "_winrt", return_value=None), mock.patch.object(SCR.sys, "platform", "win32"):
+            self.assertIn("pip install", SCR.available()[1])
 
     def test_photo_without_date_takes_the_next_day(self):
         """A photo bubble with no copy header before any date chip gets the day of the message after it."""
@@ -461,6 +530,73 @@ class BrowserTest(unittest.TestCase):
                 await b.close()
                 return got
         self.assertEqual(asyncio.run(go()), {"focus": "1", "inv": "INV/1000/1/1/1/000001", "terr": "Kandy"})
+
+    def test_8_read_the_number_from_the_photo(self):
+        """✂ Read: you drag a box over the open photo; Chimera takes a picture of just that area, reads it and puts the
+        invoice number in the box (the photo stays open). Same in the Check them in WhatsApp box."""
+        import asyncio
+        from playwright.async_api import async_playwright
+        shots = []
+
+        async def reader(png):
+            shots.append(png)
+            return "INVOICE NO INV/1000/1/1/1/OOO874", "Windows"
+
+        async def drag(page):
+            await page.wait_for_selector("#chimera-crop")
+            await page.mouse.move(300, 300)
+            await page.mouse.down()
+            await page.mouse.move(420, 340, steps=4)
+            await page.mouse.up()
+
+        async def go():
+            async with async_playwright() as p:
+                b = await p.chromium.launch(channel="chrome", headless=True)
+                page = await b.new_page(viewport={"width": 1400, "height": 900})
+                await page.goto(self.wa.url)
+                await page.wait_for_selector("#pane-side")
+                got = {}
+
+                async def you():
+                    await page.wait_for_selector("#chimera-panel [data-crop='0']", timeout=60000)
+                    await page.click("[data-id*='_T1_'] img")
+                    await page.wait_for_selector("#viewer")
+                    await page.click("#chimera-panel [data-crop='0']")
+                    await drag(page)
+                    await page.wait_for_function("document.querySelector(\"#chimera-panel [data-inv='0']\").value.startsWith('INV')", timeout=20000)
+                    got["inv"] = await page.input_value("#chimera-panel [data-inv='0']")
+                    got["note"] = "Read by Windows" in await page.inner_text("#chimera-panel")
+                    got["viewer"] = await page.locator("#viewer").count()
+                    # Esc while marking cancels it and leaves the photo open
+                    await page.click("#chimera-panel [data-crop='0']")
+                    await page.wait_for_selector("#chimera-crop")
+                    await page.keyboard.press("Escape")
+                    got["esc"] = (await page.locator("#chimera-crop").count(), await page.locator("#viewer").count(),
+                                  await page.inner_text("#chimera-panel [data-crop='0']"))
+                    await page.click("#chimera-panel [data-done]")
+                res, _ = await asyncio.gather(BW.browse(page, TODAY.isoformat(), [GROUP], lambda *a: None, lambda: False,
+                                                        reader=reader), you())
+                # the Check them in WhatsApp box
+                items = [{"id": 991, "chat": GROUP, "data_id": [m for m in self.msgs if m["id"] == "T6"][0]["id"], "day": TODAY.isoformat(),
+                          "time": "13:30", "sender": "Mr. Perera", "read": "", "guess": "", "terr": ""}]
+                items[0]["data_id"] = await page.evaluate("document.querySelector(\"[data-id*='_T6_']\") ? document.querySelector(\"[data-id*='_T6_']\").getAttribute('data-id') : ''")
+
+                async def you2():
+                    await page.wait_for_selector("#chimera-review [data-crop]", timeout=60000)
+                    await page.click("#chimera-review [data-crop]")
+                    await drag(page)
+                    await page.wait_for_selector("#chimera-review :text('Done — send 1')", timeout=20000)
+                    await page.click("#chimera-review [data-done]")
+                res2, _ = await asyncio.gather(BW.review(page, items, lambda *a: None, lambda: False, reader=reader), you2())
+                await b.close()
+                return got, res, res2
+        got, res, res2 = asyncio.run(go())
+        self.assertEqual(got, {"inv": "INV/1000/1/1/1/000874", "note": True, "viewer": 1, "esc": (0, 1, "✂ Read")})
+        self.assertEqual(res["entries"][0]["inv"], "INV/1000/1/1/1/000874")
+        self.assertEqual(res2["values"]["991"]["inv"], "INV/1000/1/1/1/000874")
+        from PIL import Image
+        im = Image.open(io.BytesIO(shots[0]))
+        self.assertTrue(110 <= im.width <= 130 * 2 and 35 <= im.height <= 45 * 2, im.size)   # just the marked area
 
     def test_3_reads_options_from_sfa(self):
         fresh()

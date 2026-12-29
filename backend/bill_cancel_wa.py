@@ -687,7 +687,7 @@ PANEL_JS = r"""
   box.style.cssText = 'position:fixed;top:70px;right:24px;width:360px;max-height:80vh;display:flex;flex-direction:column;z-index:99999;' +
     'background:#fff;color:#1c1c1c;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.35);font:14px "Segoe UI",system-ui,sans-serif;';
   document.body.appendChild(box);
-  const RE = /^INV(\/\d{1,10}){3,7}$/;
+  const RE = /^([A-Z]{2,8}\/)?INV(\/\d{1,10}){3,7}$/;
   const clean = s => (s || '').replace(/\s+/g, '').toUpperCase().replace(/\\/g, '/');
   const esc = s => String(s || '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
   function draw() {
@@ -941,7 +941,7 @@ REVIEW_JS = r"""
   box.style.cssText = 'position:fixed;top:70px;right:24px;width:360px;z-index:2147483000;background:#fff;color:#1c1c1c;border-radius:12px;' +
     'box-shadow:0 12px 40px rgba(0,0,0,.45);font:14px "Segoe UI",system-ui,sans-serif;';
   document.body.appendChild(box);
-  const RE = /^INV(\/\d{1,10}){3,7}$/;
+  const RE = /^([A-Z]{2,8}\/)?INV(\/\d{1,10}){3,7}$/;
   const clean = s => (s || '').replace(/\s+/g, '').toUpperCase().replace(/\\/g, '/');
   const esc = s => String(s || '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
   const it = items[i], v = S.values[it.id] = S.values[it.id] || {inv: it.guess || '', terr: it.terr || '', skip: false};

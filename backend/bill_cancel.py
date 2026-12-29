@@ -132,7 +132,7 @@ async def _shot(page, name):
 READ_PROMPT = """This picture was posted in a sales team's WhatsApp group. It may be a SalesPro SFA invoice: a phone
 screenshot of "Invoice Preview" or a photo of a printed bill. Read it and answer with JSON only:
 {"is_invoice": true/false,
- "invoice_no": "the invoice number exactly as printed, e.g. INV/1000/496/80/495/001238 — put ? for any character you can't read for sure; '' if none",
+ "invoice_no": "the invoice number exactly as printed, with any prefix (e.g. INV/1000/496/80/495/001238 or SMMT/INV/1000/506/38/505/00003) — put ? for any character you can't read for sure; '' if none",
  "sure": true/false (false if any character of the number is unclear, cut off or blurred),
  "net_amount": "Net Amount as printed, e.g. 7,646.00 ('' if not shown)",
  "date": "the invoice date as YYYY-MM-DD ('' if not shown)",

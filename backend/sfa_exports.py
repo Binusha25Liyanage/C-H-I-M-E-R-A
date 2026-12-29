@@ -47,7 +47,7 @@ class ExportError(Exception):
 # `required` headers must be present to use it.
 DATASETS = {
     "invoices": {
-        "label": "Invoices (Van Selling)",
+        "label": "Invoices (all types)",
         "anchor": {"INV NUMBER", "SO NUMBER", "DELIVERY"},
         "required": ["INV NUMBER", "TERRITORY", "CUSTOMER", "FINAL NET AMOUNT",
                      "CREATED DATE", "CREATED TIME"],
@@ -307,10 +307,7 @@ def read_export(path):
 
     # Filter sanity checks — a wrong filter means the wrong data.
     if dataset == "invoices":
-        itype = banner.get("Invoice Type", "")
-        if itype and "van" not in itype.lower():
-            warnings.append(f"Invoice Type filter is '{itype}', not Van selling — "
-                            "these invoices will be treated as their own bills.")
+        pass      # every invoice type is wanted (Van selling, SMMT / modern trade…), whatever its number looks like
     if dataset == "sales_orders":
         status = banner.get("Invoice Status", "")
         if status and status.lower() != "pending":
@@ -348,7 +345,8 @@ def normalise_bills(export):
     ds, out, warn = export["dataset"], [], []
     mismatched_dates = 0
     for r in export["records"]:
-        if ds == "invoices" or (ds == "legacy_inv_pre" and to_str(r.get("INV NUMBER")).upper().startswith("INV")):
+        num = to_str(r.get("INV NUMBER")).upper()
+        if ds == "invoices" or (ds == "legacy_inv_pre" and "INV" in num and not num.startswith("SO")):   # INV/… or SMMT/INV/…
             doc = to_str(r.get("INV NUMBER"))
             created_date = to_iso_date(r.get("CREATED DATE"))
             hhmm = to_hhmm(r.get("CREATED TIME"))
