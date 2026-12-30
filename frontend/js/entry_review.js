@@ -177,7 +177,8 @@ function trDraw() {
       <div class="tr-side"><input id="tr-q" placeholder="Search territory" value="${esc(TR.q)}">
         <div class="tr-list">${shown.map(t => `<div class="tr-t ${t.name === TR.terr ? "on" : ""}" data-t="${esc(t.name)}" tabindex="0">
           <div class="tr-tn"><b>${esc(t.name)}</b>${t.out ? `<span class="tr-out">${t.out} out</span>` : t.flagged ? `<span class="tr-flag">⚠ ${t.flagged}</span>` : ""}</div>
-          <div class="hint">${t.n} ${TR.tab === "invoices" ? "invoice" : "order"}${t.n === 1 ? "" : "s"} · ${trMoney(t.amount)}</div></div>`).join("")
+          <div class="hint">${t.n - t.out}${t.out ? ` of ${t.n}` : ""} ${TR.tab === "invoices" ? "invoice" : "order"}${t.n === 1 ? "" : "s"} counted</div>
+          <div class="tr-net">${t.out ? `<s>${trMoney(t.amount)}</s> → ` : ""}<b>${trMoney(t.on)}</b> <span class="hint">net</span></div></div>`).join("")
           || '<div class="hint" style="padding:8px;">No territory matches.</div>'}</div></div>
       <div class="tr-main">
         <div class="tr-head"><span><b>${esc(TR.terr || "")}</b>${reps.length ? ` <span class="hint">· ${esc(reps.join(", "))}</span>` : ""}</span>
@@ -185,7 +186,7 @@ function trDraw() {
         <div class="tr-table"><table class="report-table compact"><thead><tr><th style="width:34px"></th><th>${TR.tab === "invoices" ? "INVOICE" : "SALES ORDER"}</th>
           <th>TIME</th><th>CUSTOMER</th><th class="num">AMOUNT</th><th>CHIMERA NOTICED</th></tr></thead><tbody>${rows.map((r) => `
           <tr class="${r.on ? "" : "out"} ${r.why ? "sus" : ""}"><td><input type="checkbox" data-key="${esc(r.key)}" ${r.on ? "checked" : ""}></td>
-            <td>${esc(r.no)}</td><td>${esc(r.time)}</td><td>${esc(r.outlet)}</td><td class="num">${trMoney(r.amount)}</td>
+            <td>${esc(r.no)}</td><td>${esc(r.time)}</td><td>${esc(r.outlet)}</td><td class="num nowrap">${trMoney(r.amount)}</td>
             <td class="why">${r.why ? "⚠ " + esc(r.why) : ""}${r.earlier && !r.on ? `<span class="er-earlier">Left out earlier today</span>` : ""}${r.note ? `<div class="er-note">ℹ ${esc(r.note)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
         <div class="tr-impact" id="tr-impact"></div>
       </div></div>

@@ -1483,3 +1483,6 @@ html.is-scrolling { scrollbar-color: rgba(60, 60, 67, .45) transparent; }
 .pv-left-out { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; background: #fff6e5; color: #6b4a00; border-radius: 8px; padding: 9px 12px; margin-bottom: 10px; }
 .rb-leave { display: flex; gap: 10px; align-items: flex-start; border: 1px solid #d6d7db; border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; cursor: pointer; font-size: 14px; }
 .rb-leave input { margin-top: 3px; }
+.tr-net { font-size: 13px; margin-top: 2px; }
+.tr-net s { color: #9a9aa0; }
+.tr-table td.nowrap { white-space: nowrap; }
