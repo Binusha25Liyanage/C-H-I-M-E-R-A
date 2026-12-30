@@ -1486,3 +1486,5 @@ html.is-scrolling { scrollbar-color: rgba(60, 60, 67, .45) transparent; }
 .tr-net { font-size: 13px; margin-top: 2px; }
 .tr-net s { color: #9a9aa0; }
 .tr-table td.nowrap { white-space: nowrap; }
+.al-need select { border: 2px solid var(--color-primary, #B5121B); }
+.al-need-tag { font-size: 11px; color: var(--color-primary, #B5121B); margin-left: 6px; font-weight: 600; }

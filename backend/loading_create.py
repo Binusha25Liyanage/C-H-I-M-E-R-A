@@ -275,6 +275,12 @@ async def _fill_form(page, cfg, st, f, log, rep_required=True):
         try:
             await SA.fill_filter(page, {"label": label, "type": "dropdown", "value": value}, today)
         except SA.StepError as e:
+            # this distributor's Territory / Distributor isn't in SFA's list (renamed…): you choose it from SFA's list
+            if label in ("Territory", "Distributor"):
+                opts = await _dropdown_options(page, label) or []
+                if opts:
+                    return {"need": {"field": label.lower(), "options": opts},
+                            "message": f"'{value}' isn't in SFA's {label} list any more — choose it from SFA's list."}
             raise AddError(e.message, "fields")
         log(f"{label} = {value}")
         await page.wait_for_timeout(400)
@@ -296,9 +302,10 @@ async def _fill_form(page, cfg, st, f, log, rep_required=True):
         elif not opts:
             raise AddError(f"SFA lists no Sales Rep for {f['distributor']} on the Add Loading page.", "fields")
         else:
-            return {"need_rep": opts}
+            return {"need_rep": opts, "need": {"field": "sales_rep", "options": opts}}
     elif opts and rep not in opts:
-        return {"need_rep": opts, "message": f"'{rep}' isn't offered for this distributor any more — choose the rep."}
+        return {"need_rep": opts, "need": {"field": "sales_rep", "options": opts},
+                "message": f"'{rep}' isn't offered for this distributor any more — choose the rep from SFA's list."}
     try:
         await SA.fill_filter(page, {"label": "Sales Rep", "type": "dropdown", "value": rep}, today)
     except SA.StepError as e:
@@ -467,13 +474,16 @@ def read_form(distributor_id, fields=None, headless=None):
             return {"ok": False, "message": e.message, "fields": f, "log": logs}
         except Exception as e:
             return {"ok": False, "message": f"{type(e).__name__}: {str(e).splitlines()[0][:200]}", "fields": f, "log": logs}
+        if res.get("rep"):                 # SFA accepted these (even if it then refuses the loading): remembered
+            LS.set_add_fields(d["id"], {**f, "sales_rep": res["rep"]})
         if res.get("blocked"):
             log("SFA: " + res["blocked"])
             return {"ok": False, "blocked": True, "message": res["blocked"], "fields": {**f, "sales_rep": res.get("rep", "")},
                     "log": logs}
-        if res.get("need_rep"):
-            return {"ok": False, "need_rep": res["need_rep"], "message": res.get("message") or
-                    f"SFA offers {len(res['need_rep'])} sales reps for {f['distributor']} — choose one.", "fields": f,
+        if res.get("need"):
+            n = res["need"]
+            return {"ok": False, "need": n, "need_rep": res.get("need_rep"), "message": res.get("message") or
+                    f"SFA offers {len(n['options'])} sales reps for {f['distributor']} — choose one.", "fields": f,
                     "log": logs}
         f["sales_rep"] = res["rep"]
         LS.set_add_fields(d["id"], f)
@@ -527,7 +537,7 @@ def create(distributor_id, quantities, fields=None, dry_run=None, headless=None)
         native = []
         page.on("dialog", lambda dl: (native.append(dl.message), asyncio.ensure_future(dl.accept())))
         res = await _fill_form(page, cfg, st, f, log)
-        if res.get("blocked") or res.get("need_rep"):
+        if res.get("blocked") or res.get("need"):
             return res
         tbl = res["table"]
         prods = _products(tbl)
@@ -634,8 +644,9 @@ def create(distributor_id, quantities, fields=None, dry_run=None, headless=None)
             return {"ok": False, "message": f"{type(e).__name__}: {str(e).splitlines()[0][:200]}", "log": logs}
         if res.get("blocked"):
             return {"ok": False, "blocked": True, "message": res["blocked"], "screenshot": res.get("screenshot"), "log": logs}
-        if res.get("need_rep"):
-            return {"ok": False, "need_rep": res["need_rep"], "message": "Choose the sales rep again.", "log": logs}
+        if res.get("need"):
+            return {"ok": False, "need": res["need"], "need_rep": res.get("need_rep"),
+                    "message": res.get("message") or "Choose the sales rep again.", "log": logs}
         LS.record_add(d, res, dry, "\n".join(logs))
         if res.get("dry_run"):
             return {"ok": True, "dry_run": True, "number": res.get("number"), "screenshot": res["screenshot"],

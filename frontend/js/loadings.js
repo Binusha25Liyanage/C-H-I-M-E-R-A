@@ -657,7 +657,7 @@ const alFmt = (n) => Number(n || 0).toLocaleString("en-US", { minimumFractionDig
 async function openAddLoading(id) {
   const r = await API().get_add_loading_fields(id);
   if (!r.ok) { openModal({ title: "Add loading", body: `<div class="problem-box">${esc(r.message)}</div>`, footer: `<button class="btn-primary" onclick="closeModal()">OK</button>` }); return; }
-  AL.id = id; AL.d = LD.ov.distributors.find(x => x.id === id); AL.fields = r.fields; AL.dry = r.dry_run; AL.reps = null;
+  AL.id = id; AL.d = LD.ov.distributors.find(x => x.id === id); AL.fields = r.fields; AL.dry = r.dry_run; AL.reps = null; AL.need = null;
   if (r.blocked) { openModal({ title: `Add loading — ${AL.d.name}`, body: `<div class="problem-box">${esc(r.problem)}</div>`, footer: `<button class="btn-primary" onclick="closeModal()">OK</button>` }); return; }
   alFieldsStep();
 }
@@ -669,18 +669,33 @@ function alModeBox() {
 }
 
 function alFieldsStep(msg) {
-  const f = AL.fields;
+  const f = AL.fields, need = AL.need || (AL.reps ? { field: "sales_rep", options: AL.reps } : null);
+  // the field SFA didn't accept: a list of SFA's own options (what you pick is remembered for this distributor)
+  const fld = (key, id, label, ph) => {
+    if (need && need.field === key) {
+      const cur = need.options.includes(f[key]) ? f[key] : "";
+      return `<label class="field al-need">${label} <span class="al-need-tag">choose from SFA's list</span>
+        <select id="${id}"><option value="" ${cur ? "" : "selected"} disabled>— choose (${need.options.length} in SFA) —</option>
+        ${need.options.map(o => `<option ${o === cur ? "selected" : ""}>${esc(o)}</option>`).join("")}</select></label>`;
+    }
+    return `<label class="field">${label} <input id="${id}" value="${esc(f[key])}" placeholder="${ph}"></label>`;
+  };
   openModal({ title: `Add loading — ${AL.d.name}`, size: "lg", body: `${alModeBox()}
     ${msg ? `<div class="problem-box">${esc(msg)}</div>` : ""}
-    <p class="hint">Chimera fills these on SFA's ADD LOADING page, then reads the products. Nothing is saved yet.</p>
+    <p class="hint">Chimera fills these on SFA's ADD LOADING page, then reads the products. Nothing is saved in SFA yet.</p>
     <div class="grid-2">
-      <label class="field">Territory <input id="al-f-terr" value="${esc(f.territory)}" placeholder="leave empty if SFA fills it"></label>
-      <label class="field">Distributor <input id="al-f-dist" value="${esc(f.distributor)}"></label>
-      <label class="field">Sales Rep ${AL.reps ? `<select id="al-f-rep">${AL.reps.map(o => `<option ${o === f.sales_rep ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`
-        : `<input id="al-f-rep" value="${esc(f.sales_rep)}" placeholder="automatic when SFA offers only one">`}</label>
-    </div>`,
-    footer: `<button class="btn-outline" onclick="closeModal()">Cancel</button><button class="btn-primary" id="al-read">Read from SFA</button>` });
-  document.getElementById("al-read").onclick = alRead;
+      ${fld("territory", "al-f-terr", "Territory", "leave empty if SFA fills it")}
+      ${fld("distributor", "al-f-dist", "Distributor", "")}
+      ${fld("sales_rep", "al-f-rep", "Sales Rep", "automatic when SFA offers only one")}
+    </div>
+    <p class="hint" style="margin-top:10px;">&#128190; Chimera remembers these for <b>${esc(AL.d.name)}</b> as soon as SFA accepts them —
+      next time (and in the automatic morning loadings) it uses them straight away.</p>`,
+    footer: `<span class="error grow" id="al-f-err" aria-live="polite"></span><button class="btn-outline" onclick="closeModal()">Cancel</button><button class="btn-primary" id="al-read">Read from SFA</button>` });
+  document.getElementById("al-read").onclick = () => {
+    const s = need && document.querySelector(".al-need select");
+    if (s && !s.value) { document.getElementById("al-f-err").textContent = "Choose it from SFA's list first."; s.focus(); return; }
+    alRead();
+  };
 }
 
 async function alRead() {
@@ -691,7 +706,12 @@ async function alRead() {
   AU.busyModal = true;
   let r; try { r = await API().read_add_loading(AL.id, AL.fields, false); } finally { AU.busyModal = false; }
   AL.log = r.log || [];
-  if (r.need_rep) { AL.reps = r.need_rep; if (r.fields) AL.fields = { ...r.fields, sales_rep: r.need_rep[0] }; alFieldsStep(r.message); return; }
+  if (r.need || r.need_rep) {
+    AL.need = r.need || { field: "sales_rep", options: r.need_rep }; AL.reps = null;
+    if (r.fields) AL.fields = { ...r.fields };
+    if (AL.need.field !== "sales_rep") AL.fields.sales_rep = "";     // a new territory / distributor offers its own reps
+    alFieldsStep(r.message); return; }
+  AL.need = null;
   if (r.blocked) {
     const rep = esc((r.fields || {}).sales_rep || "the rep");
     const why = /not confirmed by the sales rep/i.test(r.message || "")

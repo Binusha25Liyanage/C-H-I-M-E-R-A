@@ -114,9 +114,10 @@ def add_all(distributor_ids, mode="suggested", after="ask", trigger="manual", jo
                 form = LC.read_form(d["id"])
         if not form.get("ok"):
             why = _explain(form.get("message") or "Couldn't read the Add Loading form.")
-            if form.get("need_rep"):
-                why = ("SFA offers more than one sales rep here — set the rep on this distributor "
-                       "(Loadings › Add loading › Change fields) so Chimera can pick it.")
+            if form.get("need"):
+                what = {"territory": "Territory", "distributor": "Distributor"}.get(form["need"]["field"], "Sales Rep")
+                why = (f"{form.get('message') or 'SFA needs a choice here.'} Open Add loading for this distributor once and "
+                       f"choose the {what} from SFA's list — Chimera remembers it for the next runs.")
             failed.append((name, why))
             LA.LIVE.step(i, "read", "failed")
             LA.LIVE.lane(i, status="failed", message=why)

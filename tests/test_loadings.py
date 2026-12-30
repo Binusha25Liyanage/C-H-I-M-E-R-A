@@ -457,6 +457,53 @@ class DistributorSyncTest(unittest.TestCase):
         with self.assertRaises(DS.SyncError):
             DS.read_users_excel(p)
 
+    def test_add_loading_choose_from_sfas_list(self):
+        """A Territory / Sales Rep SFA no longer offers: Chimera hands back SFA's own list to choose from, and the
+        choice is remembered for this distributor as soon as SFA accepts it (even if SFA then refuses the loading)."""
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError:
+            self.skipTest("Playwright isn't installed")
+        import asyncio
+        import loading_create as LC
+        import sfa_automation as SA
+        from unittest import mock
+        form = """<h2>ADD LOADING</h2>
+          <label for="t">Territory</label><select id="t"><option>Select</option><option>Testville North</option><option>Testville South</option></select>
+          <label for="d">Distributor</label><select id="d"><option>Select</option><option>A B Example</option></select>
+          <label for="r">Sales Rep</label><select id="r"><option>Select</option><option>CSR Testville - Nimal</option></select>"""
+
+        async def go(fields):
+            async with async_playwright() as p:
+                try:
+                    b = await p.chromium.launch()
+                except Exception as e:
+                    self.skipTest(f"No browser for Playwright here: {e}")
+                page = await b.new_page()
+                page.goto = lambda *a, **k: page.set_content(form)
+                st = {"url": "about:blank", "timeout_ms": 4000, "loading_for": "", "company": ""}
+                with mock.patch.object(SA, "_ensure_logged_in", return_value=False), \
+                        mock.patch.object(SA, "_settle", return_value=None):
+                    res = await LC._fill_form(page, {}, st, fields, lambda *a: None)
+                await b.close()
+                return res
+
+        res = asyncio.run(go({"territory": "Testville", "distributor": "A B Example", "sales_rep": ""}))
+        self.assertEqual(res["need"], {"field": "territory", "options": ["Testville North", "Testville South"]})
+        self.assertIn("isn't in SFA's Territory list", res["message"])
+        res = asyncio.run(go({"territory": "Testville North", "distributor": "A B Example", "sales_rep": "CSR Testville - Vacant"}))
+        self.assertEqual(res["need"], {"field": "sales_rep", "options": ["CSR Testville - Nimal"]})
+
+        # SFA took the choice, then refused the loading: the choice is still remembered for next time
+        d = dist("A B Example")
+        with mock.patch.object(LC, "_browser", side_effect=lambda st, body:      # an AsyncMock: returns this
+                {"blocked": "Previously loaded quantities are not confirmed by the sales rep", "rep": "CSR Testville - Nimal"}), \
+                mock.patch.object(LC, "_run", side_effect=lambda fn: fn()):
+            r = LC.read_form(d["id"], {"territory": "Testville North", "sales_rep": "CSR Testville - Nimal"})
+        self.assertTrue(r["blocked"])
+        self.assertEqual(LC.fields_for(LS.get_distributor(d["id"])),
+                         {"territory": "Testville North", "distributor": "A B Example", "sales_rep": "CSR Testville - Nimal"})
+
 
 if __name__ == "__main__":
     unittest.main()
