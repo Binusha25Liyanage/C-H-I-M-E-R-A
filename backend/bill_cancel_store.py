@@ -112,6 +112,21 @@ def init_schema():
             created_at    TEXT NOT NULL,
             updated_at    TEXT NOT NULL
         )""")
+    # every step of every invoice Chimera handled, never changed afterwards (Cancelled invoices tab + its report)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS bc_history (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            request_id  INTEGER NOT NULL,
+            status      TEXT NOT NULL,
+            invoice_no  TEXT NOT NULL DEFAULT '',
+            reason      TEXT NOT NULL DEFAULT '',
+            run_id      INTEGER,
+            at          TEXT NOT NULL
+        )""")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_bc_history_req ON bc_history(request_id)")
+    if not cur.execute("SELECT 1 FROM bc_history LIMIT 1").fetchone():     # the requests from before the history began
+        cur.execute("INSERT INTO bc_history (request_id, status, invoice_no, reason, run_id, at) SELECT id, status, invoice_no, "
+                    "reason, run_id, COALESCE(NULLIF(cancelled_at,''), updated_at) FROM bc_requests")
     cur.execute("""
         CREATE TABLE IF NOT EXISTS bc_messages (
             chat       TEXT NOT NULL,
@@ -343,6 +358,7 @@ def add(values):
     v.update(created_at=now, updated_at=now)
     conn.execute(f"INSERT INTO bc_requests ({', '.join(v)}) VALUES ({', '.join('?' for _ in v)})", list(v.values()))
     rid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    _history(conn, rid, v.get("status") or "ready", v.get("invoice_no", ""), v.get("reason", ""), v.get("run_id"), now)
     conn.commit()
     conn.close()
     return rid
@@ -355,7 +371,11 @@ def update(rid, **kw):
     cols = _cols(conn)
     kw = {k: v for k, v in kw.items() if k in cols and k != "id"}
     kw["updated_at"] = _now()
+    old = conn.execute("SELECT status, invoice_no, run_id FROM bc_requests WHERE id=?", (rid,)).fetchone() if "status" in kw else None
     conn.execute(f"UPDATE bc_requests SET {', '.join(k + '=?' for k in kw)} WHERE id=?", list(kw.values()) + [rid])
+    if old is not None and kw["status"] != old[0]:          # a new step: kept in the history for good
+        _history(conn, rid, kw["status"], kw.get("invoice_no", old[1]), kw.get("reason", ""), kw.get("run_id", old[2]),
+                 kw.get("cancelled_at") or kw["updated_at"])
     conn.commit()
     conn.close()
 
@@ -638,3 +658,105 @@ def add_browsed(entries, day):
             else:
                 problems.append(f"{inv}: {msg}")
     return ids, problems
+
+
+# ---------------------------------------------------------------------------
+# Cancelled invoices: the record of every invoice Chimera handled, and its report
+# ---------------------------------------------------------------------------
+def _history(conn, rid, status, invoice_no, reason, run_id, at):
+    conn.execute("INSERT INTO bc_history (request_id, status, invoice_no, reason, run_id, at) VALUES (?,?,?,?,?,?)",
+                 (rid, status, invoice_no or "", reason or "", run_id, at))
+
+
+# what a record is, for the screen and the report
+GROUPS = {
+    "cancelled": ("cancelled",),                              # Chimera added the delivery return in SFA
+    "already": ("already", "others", "done_by_you"),           # dealt with before Chimera: SFA / someone you trust / you
+    "dry_run": ("dry_run",),                                   # filled in SFA, not saved
+    "not_cancelled": ("failed", "skipped", "not_in_sfa", "unread", "ready", "approval", "unreadable", "approved"),
+}
+GROUP_OF = {s: g for g, ss in GROUPS.items() for s in ss}
+STATUS_WORDS = {"cancelled": "Cancelled", "already": "Already cancelled in SFA", "others": "Already cancelled",
+                "done_by_you": "Already cancelled (you)", "dry_run": "Dry run", "failed": "Failed", "skipped": "Skipped",
+                "not_in_sfa": "Not in SFA yet", "unread": "Waiting", "ready": "Waiting", "approval": "Waiting for you",
+                "unreadable": "Waiting for you", "approved": "Waiting"}
+
+
+def record(r):
+    """One row of the Cancelled invoices tab / report from a request."""
+    grp = GROUP_OF.get(r["status"], "not_cancelled")
+    amount = amount_value(r.get("sfa_amount")) if r.get("sfa_amount") else amount_value(r.get("photo_amount"))
+    if grp == "cancelled" and r.get("cancelled_at"):
+        when, exact = r["cancelled_at"], True                # Chimera cancelled it: the real time
+    else:                                                   # only when Chimera found / handled it — not SFA's own time
+        when, exact = r.get("cancelled_at") or (f"{r['msg_date']}T{r['msg_time'] or '00:00'}:00" if r.get("msg_date")
+                                                  else r.get("updated_at", "")), False
+    by = ""
+    if r["status"] == "others":
+        by = r.get("reacted_by") or ""
+    return {"id": r["id"], "invoice_no": r.get("invoice_no") or r.get("invoice_read") or "",
+            "territory": r.get("sfa_territory") or r.get("territory_text") or "",
+            "outlet": r.get("sfa_customer") or r.get("photo_customer") or "", "rep": r.get("sfa_rep") or "",
+            "amount": amount, "when": when, "when_exact": exact, "group": grp, "status": r["status"],
+            "status_text": STATUS_WORDS.get(r["status"], r["status"]) + (f" ({by})" if by else ""),
+            "chat": r.get("chat") or "", "sender": r.get("sender") or "", "msg_date": r.get("msg_date") or "",
+            "msg_time": r.get("msg_time") or "", "return_text": r.get("sfa_return") or "", "reason": r.get("reason") or "",
+            "source": r.get("source") or "", "has_photo": bool(r.get("image_path"))}
+
+
+def register(date_from="", date_to="", territories=None, groups=None, search="", limit=5000):
+    """The Cancelled invoices tab: every invoice Chimera handled (photos that aren't invoices left out), newest first.
+    Dates match the day it was cancelled (Chimera's) or the day of the WhatsApp message (the others)."""
+    groups = [g for g in (groups or ["cancelled", "already"]) if g in GROUPS]
+    states = [s for g in groups for s in GROUPS[g]]
+    if not states:
+        return []
+    where, params = [f"status IN ({','.join('?' * len(states))})"], list(states)
+    day = "COALESCE(NULLIF(substr(cancelled_at,1,10),''), msg_date, substr(updated_at,1,10))"
+    if date_from:
+        where.append(f"{day} >= ?")
+        params.append(date_from)
+    if date_to:
+        where.append(f"{day} <= ?")
+        params.append(date_to)
+    rows = [record(r) for r in query(" AND ".join(where), params,
+                                     order=f"{day} DESC, COALESCE(NULLIF(cancelled_at,''), msg_time) DESC, id DESC", limit=limit)]
+    if territories:
+        want = {t.strip().lower() for t in territories if t and t.strip()}
+        rows = [r for r in rows if r["territory"].strip().lower() in want]
+    q = (search or "").strip().lower()
+    if q:
+        rows = [r for r in rows if any(q in str(r[k]).lower() for k in ("invoice_no", "territory", "outlet", "rep", "chat",
+                                                                           "sender", "status_text"))]
+    return rows
+
+
+def register_territories():
+    conn = db.get_connection()
+    rows = conn.execute("SELECT DISTINCT COALESCE(NULLIF(sfa_territory,''), territory_text) FROM bc_requests "
+                        "WHERE status<>'not_invoice'").fetchall()
+    conn.close()
+    return sorted({r[0] for r in rows if r[0]}, key=str.lower)
+
+
+def history(rid):
+    conn = db.get_connection()
+    rows = conn.execute("SELECT status, invoice_no, reason, at FROM bc_history WHERE request_id=? ORDER BY id", (rid,)).fetchall()
+    conn.close()
+    return [{"status": s, "status_text": STATUS_WORDS.get(s, s), "invoice_no": i, "reason": rs, "at": at}
+            for s, i, rs, at in rows]
+
+
+def summarise(rows):
+    terr = {}
+    for r in rows:
+        t = terr.setdefault(r["territory"] or "(no territory)", {"territory": r["territory"] or "(no territory)", "n": 0,
+                                                                   "already": 0, "amount": 0.0})
+        t["n"] += 1
+        t["already"] += r["group"] == "already"
+        t["amount"] += r["amount"] or 0
+    by = sorted(terr.values(), key=lambda x: (-x["n"], x["territory"].lower()))
+    return {"n": len(rows), "amount": round(sum(r["amount"] or 0 for r in rows), 2),
+            "cancelled": sum(r["group"] == "cancelled" for r in rows), "already": sum(r["group"] == "already" for r in rows),
+            "dry_run": sum(r["group"] == "dry_run" for r in rows), "not_cancelled": sum(r["group"] == "not_cancelled" for r in rows),
+            "territories": by}

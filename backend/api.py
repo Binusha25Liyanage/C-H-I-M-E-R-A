@@ -1170,6 +1170,47 @@ class Api:
         ok, msg, rid = BS.add_typed(invoice_no, day, territory or "", int(link_id) if link_id else None, chat or "")
         return {"ok": ok, "message": msg, "id": rid}
 
+    # Bill Cancellation › Cancelled invoices: the record of every invoice Chimera handled, and its report
+    def get_cancel_register(self, filters=None):
+        import bill_cancel_store as BS
+        f = filters or {}
+        try:
+            rows = BS.register(f.get("date_from") or "", f.get("date_to") or "", f.get("territories") or None,
+                               f.get("groups") or ["cancelled", "already"], f.get("search") or "")
+        except Exception as e:
+            return {"ok": False, "message": f"{type(e).__name__}: {e}"}
+        return {"ok": True, "rows": rows, "summary": BS.summarise(rows), "territories": BS.register_territories()}
+
+    def get_cancel_record(self, request_id):
+        import bill_cancel_store as BS
+        r = BS.get(int(request_id))
+        if not r:
+            return {"ok": False, "message": "That record is gone."}
+        return {"ok": True, "record": BS.record(r), "history": BS.history(r["id"]),
+                "image": self._small_image(r["image_path"], 1200) if r["image_path"] and os.path.exists(r["image_path"]) else ""}
+
+    def make_cancel_report(self, opts=None, open_it=True):
+        """Cancelled invoices details report (PDF / Excel), saved in Chimera\\reports\\cancelled_invoices."""
+        import bill_cancel_store as BS
+        import cancel_report as CR
+        o = opts or {}
+        rows = BS.register(o.get("date_from") or "", o.get("date_to") or "", o.get("territories") or None,
+                           o.get("groups") or ["cancelled", "already"], "")
+        if not rows:
+            return {"ok": False, "message": "No invoices match these filters — nothing to put in a report."}
+        try:
+            prev = os.path.join(os.path.expanduser("~"), "Chimera", "data", "cancel_report_preview.pdf") if o.get("preview") else None
+            path = CR.build(rows, {**o, "format": "pdf"} if prev else o, BS.settings(), prev)
+        except Exception as e:
+            import logging
+            logging.exception("cancel report")
+            return {"ok": False, "message": f"Couldn't make the report: {type(e).__name__}: {e}"}
+        if open_it:
+            self.open_path(path)
+        return {"ok": True, "path": path, "folder": os.path.dirname(path) if not prev else CR.OUT_DIR, "n": len(rows),
+                "message": (f"Preview opened ({len(rows)} invoice{'s' if len(rows) != 1 else ''}) — not saved." if prev else
+                            f"Saved {os.path.basename(path)} ({len(rows)} invoice{'s' if len(rows) != 1 else ''}).")}
+
     def untag_bill_cancel(self, request_id):
         import bill_cancel_store as BS
         BS.untag(int(request_id))

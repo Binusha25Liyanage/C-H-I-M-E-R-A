@@ -23,7 +23,8 @@ const BC_DEFAULT_URLS = { invoice_url: "https://lakmee.salespro.lk/it/invoice",
 const BC_VERSION = "2026-12-28b";            // must match bill_cancel.BC_VERSION (screen and Python from the same update)
 const BC_NEEDS = ["get_bill_cancel", "save_bill_cancel_settings", "start_bill_cancel", "stop_bill_cancel", "get_bill_cancel_day",
   "get_bill_cancel_request", "decide_bill_cancel", "add_bill_cancel_invoice", "untag_bill_cancel", "get_bill_cancel_run_log",
-  "get_bill_cancel_message_image", "whatsapp_load_chats", "get_whatsapp_chat_list", "get_whatsapp_live"];
+  "get_bill_cancel_message_image", "whatsapp_load_chats", "get_whatsapp_chat_list", "get_whatsapp_live",
+  "get_cancel_register", "get_cancel_record", "make_cancel_report"];
 
 function bcMissing() {
   const api = window.pywebview && window.pywebview.api;
@@ -267,6 +268,184 @@ function bcTab(t) {
   document.querySelectorAll("#bc-tabs .tab").forEach(b => b.classList.toggle("active", b.dataset.tab === t));
   document.getElementById("bc-panel-requests").style.display = t === "requests" ? "" : "none";
   document.getElementById("bc-panel-setup").style.display = t === "setup" ? "" : "none";
+  const rg = document.getElementById("bc-panel-register");
+  if (rg) { rg.style.display = t === "register" ? "" : "none"; if (t === "register") bcRegLoad(); }
+}
+
+// ------------------------------------------------------------------------------------- Cancelled invoices
+// The record of every invoice Chimera handled. Only Chimera's own cancellations have a real cancel time; the others
+// show when Chimera found / handled them, in grey italics.
+const BCR_GROUPS = [["cancelled", "Cancelled by Chimera"], ["already", "Already cancelled"], ["dry_run", "Dry runs"],
+                    ["not_cancelled", "Not cancelled"]];
+const BCR = { f: null, terrs: [], rows: [], sum: null, page: 0 };
+const bcrIso = (d) => d.toISOString().slice(0, 10);
+function bcrRange(k) {
+  const t = new Date(); t.setHours(12); const d = (x) => new Date(t.getTime() + x * 864e5);
+  if (k === "today") return [bcrIso(t), bcrIso(t)];
+  if (k === "yesterday") return [bcrIso(d(-1)), bcrIso(d(-1))];
+  if (k === "week") return [bcrIso(d(-((t.getDay() + 6) % 7))), bcrIso(t)];
+  if (k === "month") return [bcrIso(new Date(t.getFullYear(), t.getMonth(), 1, 12)), bcrIso(t)];
+  if (k === "lastmonth") return [bcrIso(new Date(t.getFullYear(), t.getMonth() - 1, 1, 12)), bcrIso(new Date(t.getFullYear(), t.getMonth(), 0, 12))];
+  return ["", ""];
+}
+const bcrWhen = (iso) => { if (!iso) return ""; const [d, t] = iso.split("T"); const p = d.split("-"); return `${p[2]}/${p[1]}/${p[0]}${t ? " " + t.slice(0, 5) : ""}`; };
+const bcrMoney = (n) => n == null ? "" : Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+async function bcRegLoad() {
+  if (!BCR.f) { const [a, b] = bcrRange("month"); BCR.f = { date_from: a, date_to: b, territories: [], groups: ["cancelled", "already"], search: "", quick: "month" }; }
+  const box = document.getElementById("bc-register"); if (!box) return;
+  if (!box.innerHTML) box.innerHTML = '<p class="hint"><span class="spinner"></span> Loading…</p>';
+  let r; try { r = await API().get_cancel_register(BCR.f); } catch (e) { r = { ok: false, message: String(e) }; }
+  if (!r.ok) { box.innerHTML = `<div class="problem-box">${esc(r.message)}</div>`; return; }
+  BCR.rows = r.rows; BCR.sum = r.summary; BCR.terrs = r.territories; BCR.page = 0;
+  bcRegDraw();
+}
+
+function bcRegDraw() {
+  const box = document.getElementById("bc-register"); if (!box) return;
+  const f = BCR.f, s = BCR.sum, top = s.territories[0];
+  const quick = [["today", "Today"], ["yesterday", "Yesterday"], ["week", "This week"], ["month", "This month"], ["lastmonth", "Last month"], ["all", "All dates"]];
+  const shown = BCR.rows.slice(0, (BCR.page + 1) * 200);
+  box.innerHTML = `
+    <div class="card">
+      <div class="bcr-filters">
+        <label class="field">From <input type="date" id="bcr-from" value="${esc(f.date_from)}"></label>
+        <label class="field">To <input type="date" id="bcr-to" value="${esc(f.date_to)}"></label>
+        <label class="field">Territory <select id="bcr-terr"><option value="">All territories (${BCR.terrs.length})</option>
+          ${BCR.terrs.map(t => `<option ${f.territories.length === 1 && f.territories[0] === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
+        <label class="field bcr-search">Search <input id="bcr-q" placeholder="Invoice no, outlet, rep, territory, group…" value="${esc(f.search)}"></label>
+      </div>
+      <div class="bcr-row">
+        <span class="seg">${quick.map(([k, l]) => `<button data-q="${k}" class="${f.quick === k ? "on" : ""}">${l}</button>`).join("")}</span>
+        <span class="bcr-groups">${BCR_GROUPS.map(([g, l]) => `<label class="bcr-g bcr-g-${g}"><input type="checkbox" data-g="${g}" ${f.groups.includes(g) ? "checked" : ""}> ${l}</label>`).join("")}</span>
+      </div>
+      <div class="stat-cards bcr-stats">
+        <div class="stat-card"><div class="stat-label">Invoices</div><div class="stat-value">${s.n}</div>
+          <div class="stat-sub">${[[s.cancelled, "by Chimera"], [s.already, "already cancelled"], [s.dry_run, "dry runs"], [s.not_cancelled, "not cancelled"]].filter(x => x[0]).map(x => x.join(" ")).join(" · ") || "—"}</div></div>
+        <div class="stat-card"><div class="stat-label">Total amount</div><div class="stat-value">Rs ${Math.round(s.amount).toLocaleString()}</div><div class="stat-sub">SFA's net amount</div></div>
+        <div class="stat-card"><div class="stat-label">Territories</div><div class="stat-value">${s.territories.length}</div><div class="stat-sub">${top ? `most: ${esc(top.territory)} · ${top.n}` : ""}</div></div>
+      </div>
+      <div class="bc-scroll"><table class="report-table am-table bcr-table"><thead><tr><th>Invoice no</th><th>Territory</th><th>Outlet</th>
+        <th class="num">Amount</th><th>Cancelled on</th><th>Status</th><th>WhatsApp</th></tr></thead><tbody>
+        ${shown.map(r => `<tr data-id="${r.id}" tabindex="0">
+          <td class="mono">${esc(r.invoice_no || "—")}</td><td>${esc(r.territory)}</td><td>${esc(r.outlet)}</td>
+          <td class="num">${bcrMoney(r.amount)}</td>
+          <td class="${r.when_exact ? "" : "bcr-found"}" title="${r.when_exact ? "When Chimera cancelled it in SFA" : "When Chimera found / handled it — not the real cancel time"}">${esc(bcrWhen(r.when))}${r.when_exact ? "" : " *"}</td>
+          <td><span class="bcr-st bcr-st-${r.group}">${esc(r.status_text)}</span></td>
+          <td class="hint">${esc(r.chat)}${r.sender ? " · " + esc(r.sender) : ""}</td></tr>`).join("")
+          || `<tr><td colspan="7" class="hint" style="padding:18px;">Nothing matches these filters.</td></tr>`}
+      </tbody></table></div>
+      ${BCR.rows.length > shown.length ? `<p><button class="btn-outline btn-small" id="bcr-more">Show more (${BCR.rows.length - shown.length})</button></p>` : ""}
+      <div class="bcr-foot"><span class="hint">${shown.length} of ${BCR.rows.length} · <span class="bcr-found">grey times *</span> = when Chimera found or handled it
+        (already cancelled in SFA or by someone else), not the real cancel time · click a row for the photo and its steps</span>
+        <button class="btn-primary" id="bcr-report">Download report…</button></div>
+    </div>`;
+  let tq;
+  const reload = () => { clearTimeout(tq); tq = setTimeout(bcRegLoad, 250); };
+  document.getElementById("bcr-from").onchange = (e) => { f.date_from = e.target.value; f.quick = ""; reload(); };
+  document.getElementById("bcr-to").onchange = (e) => { f.date_to = e.target.value; f.quick = ""; reload(); };
+  document.getElementById("bcr-terr").onchange = (e) => { f.territories = e.target.value ? [e.target.value] : []; reload(); };
+  document.getElementById("bcr-q").oninput = (e) => { f.search = e.target.value; clearTimeout(tq); tq = setTimeout(async () => {
+    const pos = e.target.selectionStart; await bcRegLoad(); const n = document.getElementById("bcr-q"); if (n) { n.focus(); n.setSelectionRange(pos, pos); } }, 350); };
+  box.querySelectorAll(".seg button[data-q]").forEach(b => b.onclick = () => { [f.date_from, f.date_to] = bcrRange(b.dataset.q); f.quick = b.dataset.q; reload(); });
+  box.querySelectorAll("input[data-g]").forEach(c => c.onchange = () => {
+    f.groups = [...box.querySelectorAll("input[data-g]:checked")].map(x => x.dataset.g); reload(); });
+  box.querySelectorAll("tr[data-id]").forEach(tr => { const go = () => bcRecord(+tr.dataset.id);
+    tr.onclick = go; tr.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } }; });
+  const more = document.getElementById("bcr-more"); if (more) more.onclick = () => { BCR.page++; bcRegDraw(); };
+  document.getElementById("bcr-report").onclick = bcReportDialog;
+}
+
+async function bcRecord(id) {
+  let r; try { r = await API().get_cancel_record(id); } catch (e) { r = { ok: false, message: String(e) }; }
+  if (!r.ok) { openModal({ title: "Record", body: `<div class="problem-box">${esc(r.message)}</div>` }); return; }
+  const x = r.record;
+  openModal({ title: x.invoice_no || "Invoice", size: "lg", body: `
+    <div class="bcr-detail">
+      <div>${r.image ? `<img src="${r.image}" alt="Invoice photo" class="bcr-photo">` : '<div class="hint">No photo kept (typed by hand).</div>'}</div>
+      <div><table class="bcr-kv">
+        <tr><th>Status</th><td><span class="bcr-st bcr-st-${x.group}">${esc(x.status_text)}</span></td></tr>
+        <tr><th>Territory</th><td>${esc(x.territory)}</td></tr><tr><th>Outlet</th><td>${esc(x.outlet)}</td></tr>
+        <tr><th>Rep</th><td>${esc(x.rep)}</td></tr><tr><th>Amount</th><td>${x.amount == null ? "" : "Rs " + bcrMoney(x.amount)}</td></tr>
+        <tr><th>${x.when_exact ? "Cancelled on" : "Found / handled"}</th><td class="${x.when_exact ? "" : "bcr-found"}">${esc(bcrWhen(x.when))}${x.when_exact ? "" : " (not the real cancel time)"}</td></tr>
+        <tr><th>WhatsApp</th><td>${esc(x.chat)}${x.sender ? " · " + esc(x.sender) : ""} · ${esc(bcrWhen(x.msg_date + (x.msg_time ? "T" + x.msg_time : "")))}</td></tr>
+        ${x.return_text ? `<tr><th>SFA shows</th><td>${esc(x.return_text)}</td></tr>` : ""}
+        ${x.reason ? `<tr><th>Note</th><td>${esc(x.reason)}</td></tr>` : ""}</table>
+        <h4 style="margin:14px 0 6px;">Steps</h4>
+        <ol class="bcr-steps">${r.history.map(h => `<li><b>${esc(h.status_text)}</b> <span class="hint">${esc(bcrWhen(h.at))}</span>${h.reason ? `<div class="hint">${esc(h.reason)}</div>` : ""}</li>`).join("") || '<li class="hint">—</li>'}</ol>
+      </div></div>` });
+}
+
+function bcReportDialog() {
+  const f = BCR.f, D = { date_from: f.date_from, date_to: f.date_to, territories: [...f.territories], groups: [...f.groups],
+    layout: "territory", format: "pdf", columns: ["invoice_no", "territory", "outlet", "when", "amount", "status"], quick: f.quick };
+  const COLS = [["invoice_no", "Invoice no", true], ["territory", "Territory"], ["outlet", "Outlet"], ["amount", "Amount"], ["when", "Date & time cancelled"],
+    ["status", "Status"], ["rep", "Rep"], ["whatsapp", "WhatsApp group & sender"], ["return", "Return type & reason"]];
+  const draw = () => {
+    const t = BCR.terrs.filter(x => !D.territories.includes(x));
+    document.getElementById("modal-body").innerHTML = `
+      <div class="bcr-dlg">
+        <div class="bcr-sec"><div class="bcr-lb">1 · Dates</div>
+          <div class="grid-2"><label class="field">From <input type="date" id="rd-from" value="${esc(D.date_from)}"></label>
+          <label class="field">To <input type="date" id="rd-to" value="${esc(D.date_to)}"></label></div>
+          <span class="seg">${[["today", "Today"], ["yesterday", "Yesterday"], ["week", "This week"], ["month", "This month"], ["lastmonth", "Last month"]]
+            .map(([k, l]) => `<button data-q="${k}" class="${D.quick === k ? "on" : ""}">${l}</button>`).join("")}</span></div>
+        <div class="bcr-sec"><div class="bcr-lb">2 · Territories</div>
+          <label><input type="radio" name="rd-ta" value="all" ${D.territories.length ? "" : "checked"}> All territories</label>
+          <label style="margin-left:14px;"><input type="radio" name="rd-ta" value="pick" ${D.territories.length ? "checked" : ""}> Choose</label>
+          <div class="bcr-chips">${D.territories.map(x => `<span class="bcr-chip" data-x="${esc(x)}">${esc(x)} ×</span>`).join("")}
+            <select id="rd-add"><option value="">+ add a territory</option>${t.map(x => `<option>${esc(x)}</option>`).join("")}</select></div></div>
+        <div class="bcr-sec"><div class="bcr-lb">3 · Records to include</div>
+          ${BCR_GROUPS.map(([g, l]) => `<label class="bcr-opt"><input type="checkbox" data-rg="${g}" ${D.groups.includes(g) ? "checked" : ""}>
+            <span class="bcr-st bcr-st-${g}">${l}</span>${g === "already" ? ' <span class="hint">— its time is when Chimera found it</span>' : ""}</label>`).join("")}</div>
+        <div class="bcr-sec grid-2">
+          <div><div class="bcr-lb">4 · Layout</div><label class="bcr-line"><input type="radio" name="rd-l" value="territory" ${D.layout === "territory" ? "checked" : ""}> By territory, each with its total</label>
+            <label class="bcr-line"><input type="radio" name="rd-l" value="date" ${D.layout === "date" ? "checked" : ""}> One list by date and time</label></div>
+          <div><div class="bcr-lb">5 · Format</div><label class="bcr-line"><input type="radio" name="rd-f" value="pdf" ${D.format === "pdf" ? "checked" : ""}> PDF (with Chimera logo)</label>
+            <label class="bcr-line"><input type="radio" name="rd-f" value="xlsx" ${D.format === "xlsx" ? "checked" : ""}> Excel</label></div></div>
+        <div class="bcr-sec"><div class="bcr-lb">6 · Columns</div><div class="bcr-cols">${COLS.map(([k, l, fixed]) =>
+          `<label><input type="checkbox" data-c="${k}" ${D.columns.includes(k) ? "checked" : ""} ${fixed ? "disabled" : ""}> ${l}</label>`).join("")}</div></div>
+        <div class="bcr-sec bcr-sum" id="rd-sum" aria-live="polite"><span class="spinner"></span></div>
+      </div>`;
+    const m = document.getElementById("modal-body");
+    m.querySelector("#rd-from").onchange = (e) => { D.date_from = e.target.value; D.quick = ""; draw(); };
+    m.querySelector("#rd-to").onchange = (e) => { D.date_to = e.target.value; D.quick = ""; draw(); };
+    m.querySelectorAll(".seg button[data-q]").forEach(b => b.onclick = () => { [D.date_from, D.date_to] = bcrRange(b.dataset.q); D.quick = b.dataset.q; draw(); });
+    m.querySelectorAll("input[name=rd-ta]").forEach(x => x.onchange = () => { if (x.value === "all") D.territories = []; draw(); });
+    m.querySelector("#rd-add").onchange = (e) => { if (e.target.value) D.territories.push(e.target.value); draw(); };
+    m.querySelectorAll(".bcr-chip").forEach(c => c.onclick = () => { D.territories = D.territories.filter(x => x !== c.dataset.x); draw(); });
+    m.querySelectorAll("input[data-rg]").forEach(c => c.onchange = () => { D.groups = [...m.querySelectorAll("input[data-rg]:checked")].map(x => x.dataset.rg); draw(); });
+    m.querySelectorAll("input[name=rd-l]").forEach(x => x.onchange = () => { D.layout = x.value; });
+    m.querySelectorAll("input[name=rd-f]").forEach(x => x.onchange = () => { D.format = x.value; });
+    m.querySelectorAll("input[data-c]").forEach(c => c.onchange = () => { D.columns = ["invoice_no", ...[...m.querySelectorAll("input[data-c]:checked")].map(x => x.dataset.c).filter(k => k !== "invoice_no")]; });
+    bcrSum();
+  };
+  const bcrSum = async () => {
+    let r; try { r = await API().get_cancel_register({ ...D, search: "" }); } catch (e) { r = { ok: false }; }
+    const el = document.getElementById("rd-sum"); if (!el) return;
+    if (!r.ok) { el.innerHTML = ""; return; }
+    const s = r.summary;
+    el.innerHTML = `<div class="stat-cards bcr-stats"><div class="stat-card"><div class="stat-label">Invoices in the report</div><div class="stat-value">${s.n}</div></div>
+      <div class="stat-card"><div class="stat-label">Total amount</div><div class="stat-value">Rs ${Math.round(s.amount).toLocaleString()}</div></div>
+      <div class="stat-card"><div class="stat-label">Territories</div><div class="stat-value">${s.territories.length}</div></div></div>`;
+    const go = document.getElementById("rd-go"); if (go) go.disabled = !s.n;
+  };
+  const run = async (preview) => {
+    const msg = document.getElementById("rd-msg");
+    if (!D.groups.length) { msg.innerHTML = '<span class="error">Tick at least one kind of record.</span>'; return; }
+    if (D.date_from && D.date_to && D.date_from > D.date_to) { msg.innerHTML = '<span class="error">“From” is after “To”.</span>'; return; }
+    msg.innerHTML = '<span class="spinner"></span> Making the report…';
+    let r; try { r = await API().make_cancel_report({ ...D, preview: !!preview }, true); } catch (e) { r = { ok: false, message: String(e) }; }
+    msg.innerHTML = r.ok ? `<span class="hint">${esc(r.message)} <button class="link-btn" id="rd-folder">Open the folder</button></span>` : `<span class="error">${esc(r.message)}</span>`;
+    const fo = document.getElementById("rd-folder"); if (fo) fo.onclick = () => API().open_path(r.folder);
+  };
+  openModal({ title: "Cancelled invoices details report", size: "lg", body: "",
+    footer: `<span class="grow" id="rd-msg"><span class="hint">Saved to Chimera\\reports\\cancelled_invoices</span></span>
+      <button class="btn-outline" onclick="closeModal()">Cancel</button><button class="btn-outline" id="rd-prev">Preview</button>
+      <button class="btn-primary" id="rd-go">Download report</button>` });
+  document.getElementById("rd-go").onclick = () => run(false);
+  document.getElementById("rd-prev").onclick = () => run(true);
+  draw();
 }
 
 // ------------------------------------------------------------------------------------------------ Photo / log

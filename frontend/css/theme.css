@@ -1488,3 +1488,35 @@ html.is-scrolling { scrollbar-color: rgba(60, 60, 67, .45) transparent; }
 .tr-table td.nowrap { white-space: nowrap; }
 .al-need select { border: 2px solid var(--color-primary, #B5121B); }
 .al-need-tag { font-size: 11px; color: var(--color-primary, #B5121B); margin-left: 6px; font-weight: 600; }
+/* Bill Cancellation › Cancelled invoices */
+.bcr-filters { display: grid; grid-template-columns: 160px 160px minmax(0, 1fr) minmax(0, 1.4fr); gap: 12px; align-items: end; }
+.bcr-row { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+.bcr-groups { display: flex; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+.bcr-stats { margin: 4px 0 12px; }
+.bcr-table td.mono { font-family: Consolas, monospace; font-size: 12.5px; white-space: nowrap; }
+.bcr-table tbody tr { cursor: pointer; }
+.bcr-table tbody tr:hover td { background: #fafafb; }
+.bcr-found { color: #8a8f98; font-style: italic; }
+.bcr-st { font-size: 12px; padding: 1px 9px; border-radius: 999px; white-space: nowrap; }
+.bcr-st-cancelled { background: #e8f5ec; color: #15803d; }
+.bcr-st-already { background: #f0f1f3; color: #555b66; }
+.bcr-st-dry_run { background: #fff6e5; color: #9a6a00; }
+.bcr-st-not_cancelled { background: var(--color-danger-bg); color: var(--color-danger-text); }
+.bcr-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.bcr-detail { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 18px; }
+.bcr-photo { width: 100%; border-radius: 8px; border: 1px solid #e3e4e8; }
+.bcr-kv th { text-align: left; font-weight: 600; color: #555b66; padding: 4px 12px 4px 0; vertical-align: top; white-space: nowrap; }
+.bcr-kv td { padding: 4px 0; }
+.bcr-steps { margin: 0; padding-left: 18px; font-size: 13px; }
+.bcr-steps li { margin-bottom: 4px; }
+.bcr-dlg { display: flex; flex-direction: column; }
+.bcr-sec { padding: 12px 0; border-bottom: 1px solid #eee; }
+.bcr-sec:last-child { border-bottom: none; }
+.bcr-lb { font-size: 12px; color: #555b66; font-weight: 600; margin-bottom: 6px; }
+.bcr-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+.bcr-chip { background: var(--color-danger-bg); color: var(--color-danger-text); border-radius: 999px; padding: 2px 10px; font-size: 12.5px; cursor: pointer; }
+.bcr-opt { display: flex; gap: 8px; align-items: center; padding: 6px 0; }
+.bcr-line { display: block; padding: 2px 0; }
+.bcr-cols { display: flex; gap: 6px 16px; flex-wrap: wrap; font-size: 13px; }
+.stat-sub { font-size: 12px; color: var(--color-ash, #6b7280); margin-top: 4px; }
+.bcr-stats .stat-card { padding: 10px 14px; }
