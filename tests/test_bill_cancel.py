@@ -658,6 +658,46 @@ class BrowserTest(unittest.TestCase):
         im = Image.open(io.BytesIO(shots[0]))
         self.assertTrue(110 <= im.width <= 130 * 2 and 35 <= im.height <= 45 * 2, im.size)   # just the marked area
 
+    def test_9_outlet_not_approved(self):
+        """SFA answers SAVE with "Outlet is not approved" (a new outlet): Chimera opens Outlet Activation Approval (this
+        month, PENDING), shows 1000 entries, ticks the first box (SFA ticks them all), Bulk Approve, scrolls the long
+        pop-up and presses OK, then cancels the invoice again. Both kinds of pop-up and both kinds of Show box."""
+        last_month = (TODAY.replace(day=1) - timedelta(days=1)).isoformat()
+        for k, (alert, show) in enumerate((("popup", "select"), ("native", "ng"))):
+            fresh()
+            self._settings(dry_run=False, skip_locked=False, approval_url=self.sfa.url + "/it/Outlet/Approval/index")
+            no = f"INV/1000/7/7/7/00010{k}"
+            self.sfa.alert_style, self.sfa.show_style = alert, show
+            self.sfa.invoices.append({"id": 60 + k, "inv": no, "date": TODAY.isoformat(), "territory": "Testville",
+                                      "customer": f"New Shop {k}", "net": "500.00", "rep": "Test Rep", "dist": "Test Distributor",
+                                      "route": "R1", "returned": "", "ret_amount": "0.00", "final": "500.00", "outlet": f"New Shop {k}"})
+            self.sfa.outlets = ([{"id": 100 + i, "name": f"New Shop {k}" if i == 0 else f"Made-up Outlet {i}", "territory": "Testville",
+                                  "date": TODAY.isoformat(), "status": "PENDING"} for i in range(12)]
+                                + [{"id": 99, "name": "Last Month Shop", "territory": "Testville", "date": last_month, "status": "PENDING"}])
+            ids, _p = BS.add_browsed([{"inv": no, "terr": ""}], TODAY.isoformat())
+            res = BC.run(mode="process", ids=ids, dry_run=False)
+            self.assertTrue(res["ok"], (alert, res, BC.log_text()))
+            self.assertEqual(BS.get(ids[0])["status"], "cancelled", (alert, show, BC.log_text()))
+            self.assertEqual(len(self.sfa.approved[-1]), 12, (alert, show))        # all 12 of this month, past the first 10
+            self.assertEqual(next(o for o in self.sfa.outlets if o["id"] == 99)["status"], "PENDING")   # not last month's
+            self.assertIn("Approved 12 outlet(s)", BC.log_text())
+        # switched off: that invoice fails with what to do
+        fresh()
+        self._settings(dry_run=False, skip_locked=False, approve_outlets=False)
+        self.sfa.alert_style = "popup"
+        self.sfa.invoices.append({"id": 70, "inv": "INV/1000/7/7/7/000200", "date": TODAY.isoformat(), "territory": "Testville",
+                                  "customer": "Shop X", "net": "10.00", "rep": "Test Rep", "dist": "Test Distributor", "route": "R1",
+                                  "returned": "", "ret_amount": "0.00", "final": "10.00", "outlet": "Shop X"})
+        self.sfa.outlets.append({"id": 200, "name": "Shop X", "territory": "Testville", "date": TODAY.isoformat(), "status": "PENDING"})
+        ids, _p = BS.add_browsed([{"inv": "INV/1000/7/7/7/000200", "terr": ""}], TODAY.isoformat())
+        n = len(self.sfa.approved)
+        BC.run(mode="process", ids=ids, dry_run=False)
+        r = BS.get(ids[0])
+        self.assertEqual(r["status"], "failed")
+        self.assertIn("Outlet is not approved", r["reason"])
+        self.assertIn("approve the outlet in SFA", r["reason"])
+        self.assertEqual(len(self.sfa.approved), n)                                 # nothing approved
+
     def test_3_reads_options_from_sfa(self):
         fresh()
         self._settings()

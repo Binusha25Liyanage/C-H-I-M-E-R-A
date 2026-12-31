@@ -986,7 +986,9 @@
                 <div class="bc-two">
                   <div class="form-row"><label>View Invoices (SALES &rsaquo; View Invoices)<input id="bc-invoice_url" placeholder="https://lakmee.salespro.lk/it/invoice"></label></div>
                   <div class="form-row"><label>View Invoice Return Note (where SFA goes after saving)<input id="bc-return_index_url" placeholder="https://lakmee.salespro.lk/it/Invoice_Delivery_Return/index"></label></div>
+                  <div class="form-row"><label>Outlet Activation Approval (for &ldquo;Outlet is not approved&rdquo;)<input id="bc-approval_url" placeholder="https://lakmee.salespro.lk/it/Outlet/Approval/index"></label></div>
                 </div>
+                <label class="ds-switch"><span class="switch2"><input type="checkbox" id="bc-approve"><span></span></span> <span><b>Approve new outlets by itself</b> &mdash; when SFA says &ldquo;Outlet is not approved&rdquo;, Chimera opens Outlet Activation Approval (this month, PENDING, Show 1000), ticks them all, presses <b>Bulk Approve</b>, then cancels the invoice again. Off: that invoice fails and you approve the outlet yourself.</span></label>
                 <button class="link-btn" id="bc-url-reset" type="button">Use the standard addresses</button>
               </div>
               <div class="bc-wide bc-savebar">

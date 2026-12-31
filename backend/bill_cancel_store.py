@@ -58,6 +58,8 @@ DEFAULTS = {
     "look_back_days": 0,                # SFA's Date From = the message's day minus this
     "invoice_url": BASE + "/it/invoice",
     "return_index_url": BASE + "/it/Invoice_Delivery_Return/index",
+    "approval_url": BASE + "/it/Outlet/Approval/index",   # OUTLET ACTIVATION APPROVAL (for "Outlet is not approved")
+    "approve_outlets": True,            # on "Outlet is not approved": Bulk Approve this month's pending outlets, try again
 }
 INV_RE = re.compile(r"^(?:[A-Z]{2,8}/)?INV(?:/\d{1,10}){3,7}$")     # INV/… or e.g. SMMT/INV/… (every invoice type)
 
@@ -202,7 +204,7 @@ def save_settings(values):
                 if name or phone:
                     out.append({"name": name, "phone": phone})
             v = out[:40]
-        elif k in ("dry_run", "check_amount", "skip_locked", "reply_once", "every_photo"):
+        elif k in ("dry_run", "check_amount", "skip_locked", "reply_once", "every_photo", "approve_outlets"):
             v = v in (True, 1, "1", "true", "on", "yes")
         elif k in ("tag_days", "look_back_days"):
             try:
@@ -224,7 +226,7 @@ def save_settings(values):
             v = re.sub(r"\s+", " ", str(v or "")).strip()
             if not v:
                 return False, ("Return Type" if k == "return_type" else "Reasons") + " can't be empty."
-        elif k in ("invoice_url", "return_index_url"):
+        elif k in ("invoice_url", "return_index_url", "approval_url"):
             v = str(v or "").strip()
             if not re.match(r"^https?://", v):
                 return False, "Page addresses must start with http:// or https://."

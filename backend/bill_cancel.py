@@ -44,7 +44,7 @@ import sfa_config
 import sfa_store
 import whatsapp_sender as WS
 
-BC_VERSION = "2026-12-28b"          # the screen (bill_cancel.js) checks it matches
+BC_VERSION = "2026-12-31a"          # the screen (bill_cancel.js) checks it matches
 LOCK_LANE = "sales"
 LIVE = SA.LiveState("billcancel")
 _ACTIVE = {"loop": None, "browser": None, "thread": None}
@@ -537,7 +537,31 @@ async def cancel_one(page, cfg, st, r, idx, dry):
             return "approval"
     LIVE.step(idx, "check", "done")
     LIVE.step(idx, "cancel", "active")
-    out = await BF.cancel(page, cfg, st, row, st, dry, lambda m, lv="info": _log(m, lv, lane), _shot)
+    say = lambda m, lv="info": _log(m, lv, lane)
+    try:
+        out = await BF.cancel(page, cfg, st, row, st, dry, say, _shot)
+    except BF.OutletNotApproved as e:
+        # a new outlet: approve the pending outlets (Outlet Activation Approval › Bulk Approve), then cancel again
+        if not st.get("approve_outlets", True):
+            raise BF.StepError("cancel", f"{e.message} — approve the outlet in SFA (Outlet Activation Approval), then cancel "
+                                         "it again. (Approving them by itself is off in Bill Cancellation › Setup.)")
+        say(f"SFA says the outlet of {r['invoice_no']} is not approved (a new outlet) — approving the pending outlets, "
+            "then cancelling it again.", "warn")
+        got = await BF.approve_outlets(page, cfg, st, say, _shot)
+        if not got["approved"]:
+            raise BF.StepError("cancel", f"{e.message} — but Outlet Activation Approval has no pending outlets from "
+                                         f"{date.today().replace(day=1):%d %b} to today. Approve it in SFA, then cancel it again.")
+        names = ", ".join(got["names"][:12]) + (f" and {len(got['names']) - 12} more" if len(got["names"]) > 12 else "")
+        say(f"Approved {got['approved']} outlet(s) in SFA" + (f": {names}" if names else "") + ".")
+        res = await BF.find_invoice(page, cfg, st, r["invoice_no"], day_from, d.isoformat(), say)
+        if len(res["rows"]) != 1:
+            raise BF.StepError("cancel", "The outlets were approved, but the invoice couldn't be found again — cancel it again.")
+        row = res["rows"][0]
+        try:
+            out = await BF.cancel(page, cfg, st, row, st, dry, say, _shot)
+        except BF.OutletNotApproved as e2:
+            raise BF.StepError("cancel", f"{e2.message} — still, after approving {got['approved']} outlet(s). "
+                                         "Check the outlet in SFA (Outlet Activation Approval).")
     if out == "dry_run":
         LIVE.step(idx, "cancel", "skipped")
         LIVE.step(idx, "verify", "skipped")

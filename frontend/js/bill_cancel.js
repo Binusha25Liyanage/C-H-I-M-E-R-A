@@ -18,9 +18,10 @@ const bcWhen = (s) => esc(String(s || "").replace("T", " ").slice(0, 16));
 const bcShow = () => document.getElementById("bc-show").checked;
 
 const BC_DEFAULT_URLS = { invoice_url: "https://lakmee.salespro.lk/it/invoice",
-                          return_index_url: "https://lakmee.salespro.lk/it/Invoice_Delivery_Return/index" };
+                          return_index_url: "https://lakmee.salespro.lk/it/Invoice_Delivery_Return/index",
+                          approval_url: "https://lakmee.salespro.lk/it/Outlet/Approval/index" };
 
-const BC_VERSION = "2026-12-28b";            // must match bill_cancel.BC_VERSION (screen and Python from the same update)
+const BC_VERSION = "2026-12-31a";            // must match bill_cancel.BC_VERSION (screen and Python from the same update)
 const BC_NEEDS = ["get_bill_cancel", "save_bill_cancel_settings", "start_bill_cancel", "stop_bill_cancel", "get_bill_cancel_day",
   "get_bill_cancel_request", "decide_bill_cancel", "add_bill_cancel_invoice", "untag_bill_cancel", "get_bill_cancel_run_log",
   "get_bill_cancel_message_image", "whatsapp_load_chats", "get_whatsapp_chat_list", "get_whatsapp_live",
@@ -246,6 +247,8 @@ function renderBcSetup() {
   document.getElementById("bc-reader").textContent = `${d.reader.name} API (same key as Itinerary Update${d.reader.key.set ? "" : " — not added yet"})`;
   document.getElementById("bc-invoice_url").value = s.invoice_url || BC_DEFAULT_URLS.invoice_url;
   document.getElementById("bc-return_index_url").value = s.return_index_url || BC_DEFAULT_URLS.return_index_url;
+  document.getElementById("bc-approval_url").value = s.approval_url || BC_DEFAULT_URLS.approval_url;
+  document.getElementById("bc-approve").checked = s.approve_outlets !== false;
 }
 
 async function bcSaveSetup() {
@@ -256,9 +259,10 @@ async function bcSaveSetup() {
     tag_days: document.getElementById("bc-tagdays").value, look_back_days: document.getElementById("bc-lookback").value,
     every_photo: document.getElementById("bc-every").checked, dry_run: document.getElementById("bc-dry").checked, check_amount: document.getElementById("bc-amount").checked,
     skip_locked: document.getElementById("bc-locked").checked, invoice_url: document.getElementById("bc-invoice_url").value,
-    return_index_url: document.getElementById("bc-return_index_url").value });
+    return_index_url: document.getElementById("bc-return_index_url").value,
+    approval_url: document.getElementById("bc-approval_url").value, approve_outlets: document.getElementById("bc-approve").checked });
   const vals = {}; ["chats", "trusted", "cancel_words", "return_type", "reason", "emoji", "reply_text", "reply_once", "tag_days",
-    "look_back_days", "every_photo", "dry_run", "check_amount", "skip_locked", "invoice_url", "return_index_url"].forEach(k => vals[k] = s[k]);
+    "look_back_days", "every_photo", "dry_run", "check_amount", "skip_locked", "invoice_url", "return_index_url", "approval_url", "approve_outlets"].forEach(k => vals[k] = s[k]);
   const r = await API().save_bill_cancel_settings(vals);
   document.getElementById("bc-smsg").innerHTML = `<p class="${r.ok ? "hint" : "error"}">${esc(r.ok ? "Setup saved." : r.message)}</p>`;
   if (r.ok) { BC.setup = JSON.parse(JSON.stringify(r.settings)); BC.setupDrawn = true; renderBcSetup(); loadBillCancel(); }
@@ -901,6 +905,7 @@ async function bcFindGo() {
   document.getElementById("bc-url-reset").onclick = () => {
     document.getElementById("bc-invoice_url").value = BC_DEFAULT_URLS.invoice_url;
     document.getElementById("bc-return_index_url").value = BC_DEFAULT_URLS.return_index_url;
+    document.getElementById("bc-approval_url").value = BC_DEFAULT_URLS.approval_url;
   };
   // WhatsApp pickers (the same list as Rep Attendance / WhatsApp Delivery) and "Load my chats"
   window.addEventListener("DOMContentLoaded", () => {

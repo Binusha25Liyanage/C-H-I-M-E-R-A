@@ -11,6 +11,10 @@ Bill Cancellation's SFA side (one browser, one tab, invoices one after another):
                  View Invoices the invoice must now show its return under ON DELIVERY RETURN.
   read_options   opens the Delivery Return page of any recent invoice (nothing is saved) and reads what Return Type and
                  Reasons offer, for the Setup screen.
+  approve_outlets  when SFA answers SAVE with "Outlet is not approved" (a new outlet): OUTLET ACTIVATION APPROVAL
+                 (/it/Outlet/Approval/index): From Date = the 1st of this month, To Date = today, Status PENDING, SEARCH,
+                 Show 1000 entries, SEARCH again, the first box under Select (it ticks them all), Bulk Approve, the long
+                 pop-up of approved outlets -> scrolled down, OK. Then the invoice is cancelled again (bill_cancel.py).
 """
 
 import re
@@ -80,15 +84,25 @@ class StepError(Exception):
         self.step, self.message = step, message
 
 
+class OutletNotApproved(StepError):
+    """SFA said "Outlet is not approved" — the invoice's outlet is new and waits in Outlet Activation Approval."""
+    def __init__(self, text):
+        super().__init__("cancel", f"SFA said: {text}")
+        self.text = text
+
+
+NOT_APPROVED = re.compile(r"outlet\W+(is\W+)?not\W+(yet\W+)?approv", re.I)
+
+
 def _mdy(iso):
     y, m, d = iso.split("-")
     return f"{m}/{d}/{y}"
 
 
-async def _set_date(page, label, iso):
+async def _set_date(page, label, iso, where="View Invoices"):
     ctrl, kind = await SA._find_field(page, label)
     if ctrl is None:
-        raise StepError("search", f"View Invoices has no '{label}' box — check the page address in Bill Cancellation › Setup.")
+        raise StepError("search", f"{where} has no '{label}' box — check the page address in Bill Cancellation › Setup.")
     if kind == "date":
         await ctrl.fill(iso)
     else:
@@ -231,6 +245,7 @@ async def _open_return_page(page, row, st):
         if ctrl is not None:
             await SA._settle(page, 4000)
             return
+        await _not_approved_check(page)
         await page.wait_for_timeout(500)
     heading = await page.get_by_text(re.compile(r"add invoice delivery return", re.I)).count()
     path = ""
@@ -253,16 +268,42 @@ async def _open_return_page(page, row, st):
     raise StepError("open", why + (f". Screenshot: {path}" if path else "") + " — send it to support.")
 
 
+async def _not_approved_check(page):
+    """'Outlet is not approved' showing (SFA's pop-up or a browser alert)? -> OK pressed, OutletNotApproved raised."""
+    native = getattr(page, "_chimera_alerts", None)
+    for msg in list(native or []):
+        if NOT_APPROVED.search(msg):
+            native.remove(msg)
+            raise OutletNotApproved(msg)
+    dlg = await LC._dialog(page)
+    if dlg:
+        txt = f"{dlg.get('title', '')} {dlg.get('text', '')}".strip()
+        if NOT_APPROVED.search(txt):
+            await LC._dismiss(page, ("ok", "close"))
+            raise OutletNotApproved(txt)
+
+
 async def _answer(page, timeout_s, log):
     """SAVE was pressed: 'Confirmation Alert ! Do you want to submit this record' -> Yes, then 'Good job!' -> OK."""
     deadline, asked = time.time() + timeout_s, 0
+    native = getattr(page, "_chimera_alerts", None)
     while time.time() < deadline:
         await page.wait_for_timeout(600)
+        if native:                                        # a browser alert() (Chimera already pressed its OK)
+            msg = native.pop(0)
+            if NOT_APPROVED.search(msg):
+                raise OutletNotApproved(msg)
+            if re.search(r"good job|success|inserted|added|saved", msg, re.I) and not re.search(r"error|failed|cannot|invalid", msg, re.I):
+                return msg
+            raise StepError("save", f"SFA said: {msg}")
         dlg = await LC._dialog(page)
         if not dlg:
             continue
         txt = f"{dlg.get('title', '')} {dlg.get('text', '')}".strip()
         low = txt.lower()
+        if NOT_APPROVED.search(txt):
+            await LC._dismiss(page, ("ok", "close"))
+            raise OutletNotApproved(txt)
         if re.search(r"good job|success|inserted|added|saved", low) and not re.search(r"error|failed|cannot|invalid", low):
             await LC._dismiss(page, ("ok", "close"))
             return txt
@@ -278,7 +319,24 @@ async def _answer(page, timeout_s, log):
 
 
 async def cancel(page, cfg, st, row, bs, dry_run, log, shot):
-    """On the invoice's row (from find_invoice): fills the delivery return and saves it. -> 'saved' | 'dry_run'."""
+    """On the invoice's row (from find_invoice): fills the delivery return and saves it. -> 'saved' | 'dry_run'.
+    Raises OutletNotApproved when SFA says "Outlet is not approved" (as its own pop-up or a browser alert)."""
+    alerts = []
+
+    def on_dialog(dl):                                    # a browser alert(): note it and press its OK
+        alerts.append(dl.message)
+        import asyncio as _a
+        _a.ensure_future(dl.accept())
+    page._chimera_alerts = alerts
+    page.on("dialog", on_dialog)
+    try:
+        return await _cancel(page, cfg, st, row, bs, dry_run, log, shot)
+    finally:
+        page.remove_listener("dialog", on_dialog)
+        page._chimera_alerts = None
+
+
+async def _cancel(page, cfg, st, row, bs, dry_run, log, shot):
     await _open_return_page(page, row, st)
     for label, value in (("Return Type", bs["return_type"]), ("Reasons", bs["reason"])):
         try:
@@ -355,3 +413,213 @@ async def read_options(page, cfg, st, return_type, log):
             await page.wait_for_timeout(500)
     log(f"Read from SFA: Return Type {', '.join(out.get('return_types') or ['—'])}; Reasons {', '.join(out.get('reasons') or ['—'])}.")
     return out
+
+
+# ---------------------------------------------------------------------------
+# Outlet Activation Approval — for "Outlet is not approved"
+# ---------------------------------------------------------------------------
+_APPROVAL_JS = r"""
+([tick]) => {
+  // OUTLET ACTIVATION APPROVAL's table: rows, how many are ticked, the outlet names; tick='first' clicks the first
+  // box under Select (SFA then ticks them all), tick='rest' clicks any still unticked.
+  const vis = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+  const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+  for (const t of [...document.querySelectorAll('table')].filter(vis)) {
+    let hs = [...t.querySelectorAll('thead th, thead td')].map(h => norm(h.innerText).toUpperCase());
+    if (!hs.length) { const f = t.querySelector('tr'); if (f) hs = [...f.children].map(h => norm(h.innerText).toUpperCase()); }
+    if (!hs.some(h => h === 'SELECT' || h.startsWith('SELECT')) || !hs.some(h => h.includes('TERRITORY'))) continue;
+    const si = hs.findIndex(h => h.startsWith('SELECT'));
+    const ni = hs.findIndex(h => /OUTLET|CUSTOMER|SHOP/.test(h) && /NAME/.test(h)) >= 0
+             ? hs.findIndex(h => /OUTLET|CUSTOMER|SHOP/.test(h) && /NAME/.test(h)) : hs.findIndex(h => /NAME/.test(h));
+    const rows = [...t.querySelectorAll('tbody tr')].map(r => ({r, box: (r.children[si] || r).querySelector('input[type=checkbox]')}))
+      .filter(x => x.box);
+    if (tick === 'first' && rows.length) rows[0].box.click();
+    if (tick === 'rest') rows.filter(x => !x.box.checked).forEach(x => x.box.click());
+    return {table: true, rows: rows.length, ticked: rows.filter(x => x.box.checked).length,
+            names: rows.map(x => ni >= 0 && x.r.children[ni] ? norm(x.r.children[ni].innerText) : '').filter(Boolean)};
+  }
+  const txt = document.body.innerText || '';
+  return {table: false, rows: 0, ticked: 0, names: [], empty: /showing 0\s*(-|to)\s*0 of 0|no (data|records?|matching|entries)/i.test(txt)};
+}
+"""
+
+_SHOW_JS = r"""
+([want]) => {
+  // "Show [10] Entries": a plain <select>, or an ng-select / p-dropdown between the words Show and Entries
+  const vis = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+  const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+  for (const sel of [...document.querySelectorAll('select')].filter(vis)) {
+    const o = [...sel.options].find(o => norm(o.text) === want || o.value === want);
+    if (o) { sel.value = o.value; sel.dispatchEvent(new Event('input', {bubbles: true}));
+             sel.dispatchEvent(new Event('change', {bubbles: true})); return {done: 'select'}; }
+  }
+  const boxes = [...document.querySelectorAll('ng-select, .ng-select, p-dropdown, .p-dropdown, [role=combobox], .dropdown')].filter(vis);
+  for (const b of boxes) {
+    let up = b.parentElement, k = 0;
+    while (up && k++ < 4 && !/\bshow\b/i.test(norm(up.innerText))) up = up.parentElement;
+    const words = up ? norm(up.innerText) : '';
+    if (!up || words.length > 60 || !/\bshow\b/i.test(words) || !/entries/i.test(words)) continue;   // just "Show 10 Entries"
+    const tok = 'chimera-show'; b.setAttribute('data-chimera-show', tok); return {done: 'open', sel: `[data-chimera-show="${tok}"]`};
+  }
+  return {done: ''};
+}
+"""
+
+_BIG_POPUP_JS = r"""
+([press]) => {
+  // the pop-up after Bulk Approve (a long list of the approved outlets): its text; press=true scrolls it to the
+  // bottom and presses its OK
+  const vis = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+  const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+  const known = [...document.querySelectorAll('.swal2-popup, .swal-modal, .sweet-alert, [role=dialog], [role=alertdialog], .modal.show .modal-content, .p-dialog, .mat-dialog-container')].filter(vis).pop();
+  let box = known, ok = null;
+  const okRe = /^(ok|okay|close|done)$/i;
+  if (!box) {
+    ok = [...document.querySelectorAll('button, .btn, [role=button], input[type=button]')].filter(b => okRe.test(norm(b.innerText || b.value)))
+      .find(b => { let u = b; while (u && u !== document.body) { const cs = getComputedStyle(u);
+        if (cs.position === 'fixed' || +cs.zIndex >= 100) return true; u = u.parentElement; } return false; });
+    if (!ok) return null;
+    box = ok.parentElement; for (let k = 0; k < 8 && box.parentElement && box.parentElement !== document.body; k++) {
+      if (getComputedStyle(box).position === 'fixed') break; box = box.parentElement; }
+  }
+  const text = norm(box.innerText);
+  if (!press) return {text};
+  [box, ...box.querySelectorAll('*')].forEach(e => { if (e.scrollHeight > e.clientHeight + 4) e.scrollTop = e.scrollHeight; });
+  ok = ok || [...box.querySelectorAll('button, .btn, [role=button], input[type=button]')].find(b => okRe.test(norm(b.innerText || b.value)))
+          || [...box.querySelectorAll('button, .btn, [role=button]')].find(b => /yes|confirm/i.test(norm(b.innerText)));
+  if (!ok) return {text, pressed: false};
+  ok.scrollIntoView({block: 'center'}); ok.click();
+  return {text, pressed: norm(ok.innerText || ok.value)};
+}
+"""
+
+
+async def _approval_table(page, timeout_s, tick=""):
+    deadline, res = time.time() + timeout_s, None
+    while time.time() < deadline:
+        res = await page.evaluate(_APPROVAL_JS, [tick])
+        if res["rows"] or res.get("empty") or (res["table"] and time.time() > deadline - timeout_s + 4):
+            return res
+        await page.wait_for_timeout(600)
+    return res or {"table": False, "rows": 0, "ticked": 0, "names": []}
+
+
+async def _search(page, where):
+    btn, _l, _seen = await SA._find_button(page, "SEARCH", 8000)
+    if btn is None:
+        raise StepError("approve", f"{where}: the SEARCH button wasn't found.")
+    await btn.click()
+    await SA._settle(page, 4000)
+    await page.wait_for_timeout(800)
+
+
+async def _show_entries(page, want="1000"):
+    got = await page.evaluate(_SHOW_JS, [want])
+    if got.get("done") == "open":
+        box = page.locator(got["sel"]).first
+        await box.click()
+        opt = page.locator(SA.PANEL_SEL).locator(SA.OPTION_SEL).filter(has_text=re.compile(rf"^\s*{want}\s*$"))
+        try:
+            await opt.first.click(timeout=4000)
+            return True
+        except Exception:
+            await page.keyboard.press("Escape")
+            return False
+    return got.get("done") == "select"
+
+
+async def approve_outlets(page, cfg, st, log, shot):
+    """Approves every PENDING outlet of this month in OUTLET ACTIVATION APPROVAL (SFA's own Bulk Approve) — again,
+    up to 5 rounds, while more are still pending (e.g. when Show 1000 couldn't be set).
+    -> {'pending': n, 'approved': n, 'names': [...], 'said': the last pop-up's text}"""
+    total = {"pending": 0, "approved": 0, "names": [], "said": ""}
+    for _round in range(5):
+        got = await _approve_round(page, cfg, st, log, shot)
+        if not got["approved"]:
+            break
+        total["pending"] = max(total["pending"], got["pending"])
+        total["approved"] += got["approved"]
+        total["names"] += got["names"]
+        total["said"] = got["said"]
+        if got["approved"] >= got["pending"] and not got.get("more"):
+            break
+    return total
+
+
+async def _approve_round(page, cfg, st, log, shot):
+    where = "Outlet Activation Approval"
+    url = st.get("approval_url") or "https://lakmee.salespro.lk/it/Outlet/Approval/index"
+    log(f"Opening {where} to approve the new outlets…")
+    await _open(page, cfg, url, st["timeout_ms"], "From Date", log)
+    today = date.today()
+    await _set_date(page, "From Date", today.replace(day=1).isoformat(), where)
+    await _set_date(page, "To Date", today.isoformat(), where)
+    try:
+        await SA.fill_filter(page, {"label": "Status", "type": "dropdown", "value": "PENDING"}, today.isoformat())
+    except SA.StepError as e:
+        raise StepError("approve", f"{where} › Status: {e.message}")
+    await _search(page, where)
+    res = await _approval_table(page, max(15, st["timeout_ms"] / 1000))
+    if not res["rows"]:
+        return {"pending": 0, "approved": 0, "names": [], "said": ""}
+    if await _show_entries(page, "1000"):                  # every entry on one page, then SEARCH again
+        await page.wait_for_timeout(500)
+        await _search(page, where)
+        res = await _approval_table(page, max(15, st["timeout_ms"] / 1000))
+    else:
+        log(f"{where}: couldn't set Show to 1000 — approving the {res['rows']} shown.", "warn")
+    pending, names = res["rows"], res["names"]
+    more = bool(re.search(r"of\s+(\d+)\s+entries", await page.inner_text("body"), re.I)) and \
+        int(re.search(r"of\s+(\d+)\s+entries", await page.inner_text("body"), re.I).group(1)) > pending
+    res = await _approval_table(page, 5, tick="first")      # SFA ticks them all from the first box
+    await page.wait_for_timeout(700)
+    res = await _approval_table(page, 5)
+    if res["ticked"] < res["rows"]:
+        res = await _approval_table(page, 5, tick="rest")
+    if res["ticked"] == 0:
+        raise StepError("approve", f"{where}: the boxes under Select couldn't be ticked.")
+    path = await shot(page, "outlet_approval")
+    btn, _l, _seen = await SA._find_button(page, "Bulk Approve", 8000)
+    if btn is None:
+        raise StepError("approve", f"{where}: the Bulk Approve button wasn't found." + (f" Screenshot: {path}" if path else ""))
+    await btn.scroll_into_view_if_needed()
+    alerts = []
+
+    def on_dialog(dl):
+        alerts.append(dl.message)
+        import asyncio as _a
+        _a.ensure_future(dl.accept())
+    page.on("dialog", on_dialog)
+    said, asked = "", 0
+    try:
+        await btn.click()
+        deadline = time.time() + max(30, st["timeout_ms"] / 1000)
+        while time.time() < deadline:
+            await page.wait_for_timeout(700)
+            if alerts:
+                said = alerts.pop(0)
+                if re.search(r"are you sure|confirm|do you want", said, re.I) and asked < 3:
+                    asked += 1
+                    continue
+                break
+            pop = await page.evaluate(_BIG_POPUP_JS, [False])
+            if not pop:
+                continue
+            txt = pop["text"]
+            if re.search(r"are you sure|do you want|confirm", txt, re.I) and not re.search(r"approved", txt, re.I) and asked < 3:
+                await LC._dismiss(page, ("yes", "ok", "confirm"))
+                asked += 1
+                log(f"SFA asked: '{txt[:120]}' — answered Yes.")
+                continue
+            done = await page.evaluate(_BIG_POPUP_JS, [True])   # scrolled down, OK
+            said = (done or pop)["text"]
+            break
+    finally:
+        page.remove_listener("dialog", on_dialog)
+    if not said:
+        raise StepError("approve", f"{where}: SFA didn't answer Bulk Approve within {int(max(30, st['timeout_ms'] / 1000))} s — "
+                                   "check the page in SFA.")
+    if re.search(r"error|failed|cannot|can't|invalid", said, re.I) and not re.search(r"approved", said, re.I):
+        raise StepError("approve", f"{where}: SFA said: {said[:300]}")
+    await page.wait_for_timeout(800)
+    return {"pending": pending, "approved": res["ticked"], "names": names, "said": said, "more": more}
