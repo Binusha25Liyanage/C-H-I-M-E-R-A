@@ -1,13 +1,21 @@
 """
 screen_text.py — reads the text in a small picture (an area you cropped on a WhatsApp photo).
 
-Uses Windows' own text recognition (Windows.Media.Ocr, built into Windows 10/11: free, offline, no key), through the
-pywinrt packages in requirements.txt. invoice_in() then turns what was read into an invoice number, fixing the usual
-mix-ups (O for 0, I or l for 1, | or \\ for /, stray spaces).
+Uses Windows' own text recognition (Windows.Media.Ocr, built into Windows 10/11: free, offline, no key):
+  1. through the pywinrt packages in requirements.txt, when they're installed, or else
+  2. through Windows PowerShell, which reaches the same text recognition with nothing to install — so ✂ Read works
+     even when "py -m pip install -r requirements.txt" couldn't install the winrt packages.
+invoice_in() then turns what was read into an invoice number, fixing the usual mix-ups (O for 0, I or l for 1,
+| or \\ for /, stray spaces).
 """
+import asyncio
 import io
+import os
 import re
+import subprocess
 import sys
+import tempfile
+import time
 
 _INV_RE = re.compile(r"^(?:[A-Z]{2,8}/)?INV(?:/\d{1,10}){3,7}$")    # INV/… or e.g. SMMT/INV/…
 # letters text recognition often reads for digits on printed bills / phone screenshots
@@ -34,13 +42,73 @@ def _winrt():
     return None
 
 
+def _powershell():
+    """Windows PowerShell 5.1 (powershell.exe — it can load Windows' own components; PowerShell 7 can't), or ''."""
+    p = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    return p if os.path.exists(p) else ""
+
+
 def available():
     """-> (True, '') or (False, why) — whether Windows text recognition can be used on this PC."""
     if sys.platform != "win32":
         return False, "Windows text recognition only works on Windows."
-    if not _winrt():
-        return False, "Windows text recognition isn't installed yet — run: py -m pip install -r requirements.txt"
+    if not _winrt() and not _powershell():
+        return False, "Windows text recognition can't be reached (no winrt packages and no Windows PowerShell)."
     return True, ""
+
+
+# Windows PowerShell reads the picture with Windows.Media.Ocr (the same text recognition the winrt packages use)
+_PS_OCR = r"""
+param([string]$Path)
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
+$null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Await($op, [Type]$t) { $task = $asTask.MakeGenericMethod($t).Invoke($null, @($op)); $null = $task.Wait(-1); $task.Result }
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if (-not $engine) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('en-US')) }
+if (-not $engine) { Write-Output '__CHIMERA_NO_LANGUAGE__'; exit 3 }
+$result = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+$stream.Dispose()
+foreach ($line in $result.Lines) { Write-Output $line.Text }
+"""
+
+
+def _ocr_by_powershell(data):
+    """PNG bytes -> text, through Windows PowerShell (no Python packages needed)."""
+    d = tempfile.gettempdir()
+    stamp = f"{os.getpid()}_{int(time.time() * 1000)}"
+    img, script = os.path.join(d, f"chimera_ocr_{stamp}.png"), os.path.join(d, "chimera_ocr.ps1")
+    with open(img, "wb") as f:
+        f.write(data)
+    with open(script, "w", encoding="utf-8-sig") as f:
+        f.write(_PS_OCR)
+    try:
+        r = subprocess.run([_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Path", img],
+                           capture_output=True, timeout=45, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Windows text recognition took too long — try a smaller box around the number.")
+    finally:
+        try:
+            os.remove(img)
+        except OSError:
+            pass
+    out = r.stdout.decode("utf-8", "replace").strip()
+    if "__CHIMERA_NO_LANGUAGE__" in out:
+        raise RuntimeError("Windows has no text-recognition language installed (add English in Settings › Time & language).")
+    if r.returncode != 0:
+        err = r.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise RuntimeError("Windows text recognition failed: " + (err[0][:200] if err else f"code {r.returncode}"))
+    return "\n".join(l.strip() for l in out.splitlines() if l.strip())
 
 
 def _bigger(png):
@@ -63,8 +131,18 @@ async def windows_ocr(png):
     ok, why = available()
     if not ok:
         raise RuntimeError(why)
-    OcrEngine, BitmapDecoder, SoftwareBitmap, BitmapPixelFormat, Stream, DataWriter, Language = _winrt()
     data = _bigger(png)
+    if _winrt():
+        try:
+            return await _ocr_by_winrt(data)
+        except Exception:
+            if not _powershell():
+                raise
+    return await asyncio.to_thread(_ocr_by_powershell, data)       # no winrt packages: Windows PowerShell does it
+
+
+async def _ocr_by_winrt(data):
+    OcrEngine, BitmapDecoder, SoftwareBitmap, BitmapPixelFormat, Stream, DataWriter, Language = _winrt()
     stream = Stream()
     try:
         await stream.write_async(data)                    # pywinrt takes bytes as a buffer

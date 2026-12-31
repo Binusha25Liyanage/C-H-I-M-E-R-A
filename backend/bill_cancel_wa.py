@@ -657,7 +657,7 @@ async def goto_day(page, chat, day, today=None, max_scrolls=80):
 
 
 PANEL_JS = r"""
-([day, chats, cur, saved, note]) => {
+([day, chats, cur, saved, note, opts]) => {
   // Chimera's floating box inside WhatsApp Web. State lives in window.__chimera (read by Chimera every second).
   // WhatsApp's photo viewer pulls focus back to itself (so a box of Chimera's got no cursor): Chimera's boxes keep
   // focus — focus events inside them never reach WhatsApp, and WhatsApp can't move focus out while you type there
@@ -680,7 +680,8 @@ PANEL_JS = r"""
     };
   }
   const S = window.__chimera = window.__chimera || {entries: saved && saved.length ? saved : [{inv: '', terr: ''}], done: false,
-                                                   cancel: false, cmd: null, pick: null};
+                                                   cancel: false, cmd: null, pick: null, now: false, arm: false};
+  const dry = !!(opts && opts.dry);
   let box = document.getElementById('chimera-panel');
   if (box) box.remove();
   box = document.createElement('div'); box.id = 'chimera-panel';
@@ -716,9 +717,14 @@ PANEL_JS = r"""
             ${bad ? `<div style="font-size:11.5px;color:#B5121B;">Type the whole number, like INV/1000/496/80/495/001238</div>` : ''}</div>`; }).join('')}
         <button data-add style="padding:7px;border:1px dashed #B5121B;color:#B5121B;background:#fff;border-radius:6px;cursor:pointer;">+ Add another number</button>
       </div>
-      <div style="padding:10px 14px;border-top:1px solid #eee;display:flex;gap:8px;justify-content:flex-end;">
-        <button data-cancel style="padding:8px 12px;border:1px solid #ccc;background:#fff;border-radius:6px;cursor:pointer;">Cancel</button>
-        <button data-done ${ok ? '' : 'disabled'} style="padding:8px 12px;border:none;background:${ok ? '#B5121B' : '#e8a3a7'};color:#fff;border-radius:6px;cursor:pointer;font-weight:600;">Done — send ${ok} to Chimera</button></div>`;
+      <div style="padding:10px 14px;border-top:1px solid #eee;display:flex;flex-direction:column;gap:8px;">
+        <button data-now ${ok ? '' : 'disabled'} title="${dry ? 'Dry run is on in Bill Cancellation › Setup: SFA is filled in but nothing is saved' : 'Chimera cancels these invoices in SFA now, then reacts to their photos'}"
+          style="padding:9px 12px;border:none;background:${!ok ? '#e8a3a7' : S.arm ? '#7a0c13' : '#B5121B'};color:#fff;border-radius:6px;cursor:pointer;font-weight:700;">
+          ${!ok ? 'Cancel selected invoices in SFA' : S.arm ? `Click again — cancel ${ok} invoice${ok > 1 ? 's' : ''} in SFA${dry ? ' (dry run)' : ''}`
+                : `✖ Cancel ${ok} selected invoice${ok > 1 ? 's' : ''} in SFA now${dry ? ' (dry run)' : ''}`}</button>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button data-cancel style="padding:8px 12px;border:1px solid #ccc;background:#fff;border-radius:6px;cursor:pointer;">Close</button>
+          <button data-done ${ok ? '' : 'disabled'} title="Puts them on Chimera's list to check first; nothing is cancelled yet" style="padding:8px 12px;border:1px solid ${ok ? '#B5121B' : '#e8a3a7'};background:#fff;color:${ok ? '#B5121B' : '#e8a3a7'};border-radius:6px;cursor:pointer;font-weight:600;">Send ${ok} to Chimera's list</button></div></div>`;
   }
   draw();
   ['keydown', 'keyup', 'keypress', 'paste'].forEach(t => box.addEventListener(t, e => e.stopPropagation()));
@@ -737,6 +743,8 @@ PANEL_JS = r"""
       draw(); window.__chimeraCropCancel = () => { S.reading = null; draw(); }; window.__chimeraCropStart({box: 'panel', i}); }
     if (b.dataset.go !== undefined) S.cmd = {go: box.querySelector('[data-chat]').value};
     if (b.dataset.done !== undefined) S.done = true;
+    if (b.dataset.now !== undefined) { if (S.arm) { S.now = true; S.done = true; b.textContent = 'Starting…'; b.disabled = true; }
+      else { S.arm = true; draw(); setTimeout(() => { if (!S.done) { S.arm = false; draw(); } }, 6000); } }
     if (b.dataset.cancel !== undefined) S.cancel = true;
   });
   // drag by the red bar
@@ -855,15 +863,17 @@ async def _handle_crop(page, reader, log):
     return {"target": req["target"], "inv": inv or cleaned, "text": cleaned, "note": note, "ok": bool(inv)}
 
 
-async def browse(page, day, chats, log, cancelled, timeout_s=3600, reader=None):
+async def browse(page, day, chats, log, cancelled, timeout_s=3600, reader=None, dry=False):
     """Opens the first group at the day, shows Chimera's box and waits for Done / Cancel (or Stop in Chimera).
-    -> {'done': bool, 'entries': [{inv, terr, data_id, chat, time, sender}]}"""
+    -> {'done': bool, 'now': bool, 'entries': [{inv, terr, data_id, chat, time, sender}]}
+    now: you pressed "Cancel … in SFA now" — Chimera cancels them straight away instead of listing them."""
+    opts = {"dry": bool(dry)}
     cur = chats[0]
     found = await goto_day(page, cur, day)
     note = "" if found else f"No messages from {day} were found in {cur} — scroll yourself, or pick another group."
     log(f"WhatsApp is open on {cur} at {day}. Waiting for you (type the numbers in Chimera's box inside WhatsApp, then Done).")
     saved = []
-    await page.evaluate(PANEL_JS, [day, chats, cur, saved, note])
+    await page.evaluate(PANEL_JS, [day, chats, cur, saved, note, opts])
     await page.evaluate(CROP_JS)
     t0 = time.time()
     while time.time() - t0 < timeout_s:
@@ -880,7 +890,7 @@ async def browse(page, day, chats, log, cancelled, timeout_s=3600, reader=None):
         if not present:                           # WhatsApp reloaded: put the box back with what was typed
             try:
                 await page.evaluate("() => { window.__chimera = null; window.__chimeraPickHook = false; }")
-                await page.evaluate(PANEL_JS, [day, chats, cur, saved, ""])
+                await page.evaluate(PANEL_JS, [day, chats, cur, saved, "", opts])
                 await page.evaluate(CROP_JS)
             except Exception:
                 pass
@@ -890,7 +900,7 @@ async def browse(page, day, chats, log, cancelled, timeout_s=3600, reader=None):
         if st.get("cancel"):
             return {"done": False, "entries": []}
         if st.get("done"):
-            return {"done": True, "entries": saved}
+            return {"done": True, "now": bool(st.get("now")), "entries": saved}
         got = await _handle_crop(page, reader, log)
         if got:
             await page.evaluate("""(g) => { const S = window.__chimera, i = g.target.i; if (!S || !S.entries[i]) return;
@@ -903,7 +913,7 @@ async def browse(page, day, chats, log, cancelled, timeout_s=3600, reader=None):
             cur = cmd["go"]
             ok = await goto_day(page, cur, day)
             await page.evaluate(PANEL_JS, [day, chats, cur, saved,
-                                           "" if ok else f"No messages from {day} were found in {cur}."])
+                                           "" if ok else f"No messages from {day} were found in {cur}.", opts])
             log(f"Moved to {cur} at {day}.")
     return {"done": False, "entries": saved, "timeout": True}
 
@@ -913,7 +923,7 @@ async def browse(page, day, chats, log, cancelled, timeout_s=3600, reader=None):
 # opened) and a box asks for that photo's number. Done sends the numbers back.
 # ---------------------------------------------------------------------------
 REVIEW_JS = r"""
-([items, i, note]) => {
+([items, i, note, opts]) => {
   // WhatsApp's photo viewer pulls focus back to itself (so a box of Chimera's got no cursor): Chimera's boxes keep
   // focus — focus events inside them never reach WhatsApp, and WhatsApp can't move focus out while you type there
   if (!window.__chimeraFocusGuard) {
@@ -936,6 +946,7 @@ REVIEW_JS = r"""
   }
   const S = window.__chimeraR = window.__chimeraR || {values: {}, cmd: null};
   S.i = i; S.items = items;
+  const dry = !!(opts && opts.dry);
   let box = document.getElementById('chimera-review'); if (box) box.remove();
   box = document.createElement('div'); box.id = 'chimera-review';
   box.style.cssText = 'position:fixed;top:70px;right:24px;width:360px;z-index:2147483000;background:#fff;color:#1c1c1c;border-radius:12px;' +
@@ -946,6 +957,7 @@ REVIEW_JS = r"""
   const esc = s => String(s || '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
   const it = items[i], v = S.values[it.id] = S.values[it.id] || {inv: it.guess || '', terr: it.terr || '', skip: false};
   const doneN = items.filter(x => { const y = S.values[x.id]; return y && (y.skip || RE.test(clean(y.inv))); }).length;
+  const nowN = items.filter(x => { const y = S.values[x.id]; return y && !y.skip && RE.test(clean(y.inv)); }).length;
   const bad = v.inv && !RE.test(clean(v.inv)) && !v.skip;
   box.innerHTML = `
     <div data-drag style="background:#B5121B;color:#fff;padding:10px 14px;border-radius:12px 12px 0 0;cursor:move;display:flex;justify-content:space-between;">
@@ -964,9 +976,14 @@ REVIEW_JS = r"""
         <button data-photo style="flex:1;padding:7px;border:1px solid #ccc;background:#fff;border-radius:6px;cursor:pointer;">Show the photo</button>
         <button data-next ${i < items.length - 1 ? '' : 'disabled'} style="flex:1;padding:7px;border:1px solid #B5121B;color:#B5121B;background:#fff;border-radius:6px;cursor:pointer;">Next ›</button></div>
     </div>
-    <div style="padding:10px 14px;border-top:1px solid #eee;display:flex;gap:8px;justify-content:flex-end;">
-      <button data-cancel style="padding:8px 12px;border:1px solid #ccc;background:#fff;border-radius:6px;cursor:pointer;">Cancel</button>
-      <button data-done style="padding:8px 12px;border:none;background:#B5121B;color:#fff;border-radius:6px;cursor:pointer;font-weight:600;">Done — send ${doneN} to Chimera</button></div>`;
+    <div style="padding:10px 14px;border-top:1px solid #eee;display:flex;flex-direction:column;gap:8px;">
+      <button data-now ${nowN ? '' : 'disabled'} title="${dry ? 'Dry run is on in Bill Cancellation › Setup: SFA is filled in but nothing is saved' : 'Chimera cancels these invoices in SFA now, then reacts to their photos'}"
+        style="padding:9px 12px;border:none;background:${!nowN ? '#e8a3a7' : S.arm ? '#7a0c13' : '#B5121B'};color:#fff;border-radius:6px;cursor:pointer;font-weight:700;">
+        ${!nowN ? 'Cancel selected invoices in SFA' : S.arm ? `Click again — cancel ${nowN} invoice${nowN > 1 ? 's' : ''} in SFA${dry ? ' (dry run)' : ''}`
+              : `✖ Cancel ${nowN} selected invoice${nowN > 1 ? 's' : ''} in SFA now${dry ? ' (dry run)' : ''}`}</button>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button data-cancel style="padding:8px 12px;border:1px solid #ccc;background:#fff;border-radius:6px;cursor:pointer;">Close</button>
+        <button data-done title="Puts them on Chimera's list to check first; nothing is cancelled yet" style="padding:8px 12px;border:1px solid #B5121B;background:#fff;color:#B5121B;border-radius:6px;cursor:pointer;font-weight:600;">Send ${doneN} to Chimera's list</button></div></div>`;
   ['keydown', 'keyup', 'keypress', 'paste'].forEach(t => box.addEventListener(t, e => { e.stopPropagation();
     if (t === 'keydown' && e.key === 'Enter' && e.target.dataset.inv !== undefined && i < items.length - 1) S.cmd = {go: i + 1}; }));
   box.addEventListener('input', e => { if (e.target.dataset.inv !== undefined) v.inv = e.target.value; if (e.target.dataset.terr !== undefined) v.terr = e.target.value; });
@@ -978,6 +995,8 @@ REVIEW_JS = r"""
     if (b.dataset.crop !== undefined && window.__chimeraCropStart) { S.reading = true; b.textContent = 'Reading…';
       window.__chimeraCropCancel = () => { S.reading = false; b.textContent = '✂ Read'; }; window.__chimeraCropStart({box: 'review', id: it.id}); }
     if (b.dataset.done !== undefined) S.cmd = {done: true};
+    if (b.dataset.now !== undefined) { if (S.arm) { S.cmd = {done: true, now: true}; b.textContent = 'Starting…'; b.disabled = true; }
+      else { S.arm = true; S.cmd = {go: i, redraw: true}; setTimeout(() => { if (S.arm) { S.arm = false; S.cmd = S.cmd || {go: i, redraw: true}; } }, 6000); } }
     if (b.dataset.cancel !== undefined) S.cmd = {cancel: true}; });
   box.addEventListener('mousedown', e => { if (!e.target.closest('[data-drag]')) return;
     const r = box.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
@@ -1018,11 +1037,13 @@ async def _show_item(page, it, cur_chat, open_photo=True):
         return cur_chat, str(e)
 
 
-async def review(page, items, log, cancelled, timeout_s=3600, reader=None):
-    """items: [{id, chat, data_id, day, time, sender, read, guess, terr}] -> {'done', 'values': {id: {inv, terr, skip}}}"""
+async def review(page, items, log, cancelled, timeout_s=3600, reader=None, dry=False):
+    """items: [{id, chat, data_id, day, time, sender, read, guess, terr}] -> {'done', 'now', 'values': {id: {inv, terr, skip}}}
+    now: you pressed "Cancel … in SFA now" in the box."""
+    opts = {"dry": bool(dry)}
     i, cur = 0, None
     cur, note = await _show_item(page, items[0], cur)
-    await page.evaluate(REVIEW_JS, [items, 0, note])
+    await page.evaluate(REVIEW_JS, [items, 0, note, opts])
     await page.evaluate(CROP_JS)
     log(f"WhatsApp is showing photo 1 of {len(items)} ({items[0]['chat']}). Type its number in Chimera's box.")
     t0, values = time.time(), {}
@@ -1040,7 +1061,7 @@ async def review(page, items, log, cancelled, timeout_s=3600, reader=None):
         if not present:
             try:
                 await page.evaluate("(v) => { window.__chimeraR = {values: v, cmd: null}; }", values)
-                await page.evaluate(REVIEW_JS, [items, i, ""])
+                await page.evaluate(REVIEW_JS, [items, i, "", opts])
                 await page.evaluate(CROP_JS)
             except Exception:
                 pass
@@ -1049,7 +1070,7 @@ async def review(page, items, log, cancelled, timeout_s=3600, reader=None):
         if got:
             await page.evaluate("""(g) => { const S = window.__chimeraR; if (!S) return; S.reading = false;
                 const v = S.values[g.target.id] = S.values[g.target.id] || {inv: '', terr: '', skip: false}; if (g.inv) v.inv = g.inv; }""", got)
-            await page.evaluate(REVIEW_JS, [items, i, got["note"]])
+            await page.evaluate(REVIEW_JS, [items, i, got["note"], opts])
             continue
         cmd = (st or {}).get("cmd")
         if not cmd:
@@ -1058,18 +1079,18 @@ async def review(page, items, log, cancelled, timeout_s=3600, reader=None):
         if cmd.get("cancel"):
             return {"done": False, "values": {}}
         if cmd.get("done"):
-            return {"done": True, "values": values}
+            return {"done": True, "now": bool(cmd.get("now")), "values": values}
         if cmd.get("photo"):
             cur, note = await _show_item(page, items[i], cur)
-            await page.evaluate(REVIEW_JS, [items, i, note])
+            await page.evaluate(REVIEW_JS, [items, i, note, opts])
             continue
         if "go" in cmd:
             j = max(0, min(len(items) - 1, int(cmd["go"])))
             if cmd.get("redraw") or j == i:
-                await page.evaluate(REVIEW_JS, [items, i, ""])
+                await page.evaluate(REVIEW_JS, [items, i, "", opts])
                 continue
             i = j
             cur, note = await _show_item(page, items[i], cur)
-            await page.evaluate(REVIEW_JS, [items, i, note])
+            await page.evaluate(REVIEW_JS, [items, i, note, opts])
             log(f"Photo {i + 1} of {len(items)} ({items[i]['chat']}).")
     return {"done": False, "values": values, "timeout": True}

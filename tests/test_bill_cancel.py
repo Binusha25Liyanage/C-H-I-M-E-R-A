@@ -221,8 +221,25 @@ class ReadingTest(unittest.TestCase):
             text = asyncio.run(SCR.windows_ocr(_png((255, 255, 255), "x")))
         self.assertEqual(text, "INVOICE NO\nINV/1000/517/9/511/000039")
         self.assertEqual((seen["seek"], seen["bmp"]), (0, "bitmap-bgra"))
-        with mock.patch.object(SCR, "_winrt", return_value=None), mock.patch.object(SCR.sys, "platform", "win32"):
-            self.assertIn("pip install", SCR.available()[1])
+        # without the winrt packages, Windows PowerShell reads it (the user's PC where pip couldn't install them)
+        ran = {}
+
+        def fake_run(cmd, **kw):
+            ran["cmd"] = cmd
+            img = cmd[cmd.index("-Path") + 1]
+            ran["png"] = open(img, "rb").read()[:4]
+            return types.SimpleNamespace(returncode=0, stdout="INVOICE NO\r\nINV/1000/164/20/77/005059\r\n".encode(), stderr=b"")
+        with mock.patch.object(SCR, "_winrt", return_value=None), mock.patch.object(SCR.sys, "platform", "win32"), \
+             mock.patch.object(SCR, "_powershell", return_value="powershell.exe"), mock.patch.object(SCR.subprocess, "run", fake_run):
+            self.assertEqual(SCR.available(), (True, ""))
+            text = asyncio.run(SCR.windows_ocr(_png((255, 255, 255), "x")))
+        self.assertEqual(text, "INVOICE NO\nINV/1000/164/20/77/005059")
+        self.assertEqual(SCR.invoice_in(text)[0], "INV/1000/164/20/77/005059")
+        self.assertEqual(ran["png"], b"\x89PNG")
+        self.assertIn("-File", ran["cmd"])
+        with mock.patch.object(SCR, "_winrt", return_value=None), mock.patch.object(SCR.sys, "platform", "win32"), \
+             mock.patch.object(SCR, "_powershell", return_value=""):
+            self.assertIn("can't be reached", SCR.available()[1])
 
     def test_photo_without_date_takes_the_next_day(self):
         """A photo bubble with no copy header before any date chip gets the day of the message after it."""
@@ -435,9 +452,9 @@ class BrowserTest(unittest.TestCase):
                     await page.wait_for_selector("#chimera-panel :text('Photo ✓')")
                     await page.click("#chimera-panel [data-add]")
                     await page.fill("#chimera-panel [data-inv='1']", "INV/1000")  # not whole -> Done counts 1
-                    assert "send 1" in await page.inner_text("#chimera-panel [data-done]")
+                    assert "Send 1" in await page.inner_text("#chimera-panel [data-done]")
                     await page.fill("#chimera-panel [data-inv='1']", "inv/1000/2/2/2/001299")
-                    assert "send 2" in await page.inner_text("#chimera-panel [data-done]")
+                    assert "Send 2" in await page.inner_text("#chimera-panel [data-done]")
                     await page.click("#chimera-panel [data-done]")
                 res, _ = await asyncio.gather(BW.browse(page, TODAY.isoformat(), [GROUP], lambda *a: None, lambda: stop["v"]), you())
                 await b.close()
@@ -486,7 +503,7 @@ class BrowserTest(unittest.TestCase):
                     await page.click("#chimera-review [data-next]")
                     await page.wait_for_selector("#chimera-review :text('photo 2 of 2')")
                     await page.check("#chimera-review [data-skip]")
-                    await page.wait_for_selector("#chimera-review :text('Done — send 2')")
+                    await page.wait_for_selector("#chimera-review :text('Send 2 to')")
                     await page.click("#chimera-review [data-done]")
                 res, _ = await asyncio.gather(BW.review(page, items, lambda *a: None, lambda: False), you())
                 await b.close()
@@ -494,11 +511,54 @@ class BrowserTest(unittest.TestCase):
         res = asyncio.run(go())
         self.assertTrue(res["done"])
         with mock.patch.object(BC, "_wa", side_effect=lambda fn, h: res):
-            st, msg = BC._review()
+            st, msg, now = BC._review()
+        self.assertEqual(now, [])                         # Send to Chimera's list: nothing cancelled yet
         self.assertIn("1 photo(s) now have their number", msg)
         a, sk = BS.get(items[0]["id"]), BS.get(items[1]["id"])
         self.assertEqual((a["status"], a["invoice_no"]), ("approved", "INV/1000/1/1/1/000874"))
         self.assertEqual(sk["status"], "skipped")
+
+    def test_6b_cancel_now_from_the_box(self):
+        """"Cancel … in SFA now" in the box inside WhatsApp: the first click asks again, the second sends the numbers
+        straight to SFA — the run goes on to cancel just those (no trip back to Chimera's list)."""
+        import asyncio
+        fresh()
+        from playwright.async_api import async_playwright
+
+        async def go():
+            async with async_playwright() as p:
+                b = await p.chromium.launch(channel="chrome", headless=True)
+                page = await b.new_page(viewport={"width": 1400, "height": 900})
+                await page.goto(self.wa.url)
+                await page.wait_for_selector("#pane-side")
+                seen = {}
+
+                async def you():
+                    await page.wait_for_selector("#chimera-panel [data-inv='0']", timeout=60000)
+                    seen["off"] = await page.is_disabled("#chimera-panel [data-now]")       # nothing typed yet
+                    await page.fill("#chimera-panel [data-inv='0']", "INV/1000/1/1/1/000874")
+                    seen["label"] = await page.inner_text("#chimera-panel [data-now]")
+                    await page.click("#chimera-panel [data-now]")
+                    seen["again"] = await page.inner_text("#chimera-panel [data-now]")
+                    await page.click("#chimera-panel [data-now]")
+                res, _ = await asyncio.gather(BW.browse(page, TODAY.isoformat(), [GROUP], lambda *a: None, lambda: False, dry=True), you())
+                await b.close()
+                return res, seen
+        res, seen = asyncio.run(go())
+        self.assertTrue(seen["off"])
+        self.assertIn("Cancel 1 selected invoice in SFA now (dry run)", seen["label"])
+        self.assertIn("Click again", seen["again"])
+        self.assertTrue(res["done"] and res["now"])
+        # the run: straight on to SFA with that one, then the reactions
+        sent = {}
+        with mock.patch.object(BC, "_wa", side_effect=lambda fn, h: res), \
+             mock.patch.object(BC, "sfa_part", side_effect=lambda reqs, *a: sent.setdefault("reqs", [r["invoice_no"] for r in reqs]) and {"cancelled": 1}), \
+             mock.patch.object(BC, "act", side_effect=lambda st, h, ids=None: sent.setdefault("act", ids) and {}):
+            out = BC.run(mode="browse", chats=[GROUP], dry_run=False)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(sent["reqs"], ["INV/1000/1/1/1/000874"])
+        self.assertEqual(len(sent["act"]), 1)
+        self.assertFalse(AS.lock_holder(BC.LOCK_LANE))                                  # the SFA lock is freed again
 
     def test_7_box_keeps_the_cursor_while_a_photo_is_open(self):
         """WhatsApp's photo viewer pulls focus back to itself; Chimera's box must still take a click and typing."""
@@ -585,7 +645,7 @@ class BrowserTest(unittest.TestCase):
                     await page.wait_for_selector("#chimera-review [data-crop]", timeout=60000)
                     await page.click("#chimera-review [data-crop]")
                     await drag(page)
-                    await page.wait_for_selector("#chimera-review :text('Done — send 1')", timeout=20000)
+                    await page.wait_for_selector("#chimera-review :text('Send 1 to')", timeout=20000)
                     await page.click("#chimera-review [data-done]")
                 res2, _ = await asyncio.gather(BW.review(page, items, lambda *a: None, lambda: False, reader=reader), you2())
                 await b.close()

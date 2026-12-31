@@ -621,10 +621,21 @@ def run(mode="auto", trigger="manual", day=None, chats=None, ids=None, headless=
         if mode == "options":
             res = _options(st, sfa_headless)
             return _finish(rid, "done", res, needs_sfa)
-        if mode == "browse":
-            return _finish(rid, *_browse(st, day, chats), needs_sfa)
-        if mode == "review":
-            return _finish(rid, *_review(ids), needs_sfa)
+        if mode in ("browse", "review"):
+            status, msg, now_ids = _browse(st, day, chats, dry) if mode == "browse" else _review(ids, dry)
+            if not now_ids:
+                return _finish(rid, status, msg, needs_sfa)
+            # "Cancel … in SFA now" in the box inside WhatsApp: straight on to SFA with just those, like
+            # Bill Cancellation › Cancel selected invoices
+            if not AS.acquire_lock(lane=LOCK_LANE, owner=f"bill cancellation ({datetime.now():%H:%M})"):
+                holder = AS.lock_holder(LOCK_LANE) or {}
+                return _finish(rid, "done", msg + f" They weren't cancelled yet: another bill cancellation run is going "
+                                                  f"({holder.get('owner', 'unknown')}) — press Cancel selected invoices when it ends.",
+                               False)
+            needs_sfa, mode, ids = True, "process", now_ids
+            _log(f"{len(now_ids)} invoice(s) from WhatsApp — cancelling them in SFA now.")
+            if dry:
+                _log("DRY RUN — invoices are filled in SFA but not saved, and nothing is reacted to or replied in WhatsApp.")
         if mode in ("auto", "scan"):
             LIVE.set(lanes=[_lane("WhatsApp · find requests", ["read", "photos"])], phase="whatsapp")
             LIVE.lane(0, status="running", started=time.time())
@@ -670,9 +681,9 @@ def run(mode="auto", trigger="manual", day=None, chats=None, ids=None, headless=
         return _finish(rid, "failed", f"Unexpected error: {type(e).__name__}: {e}", needs_sfa)
 
 
-def _browse(st, day, chats):
+def _browse(st, day, chats, dry=False):
     """'I'll look myself': WhatsApp opens (always visible) on the first group at the day, Chimera's box collects the
-    numbers you type. -> (status, message)"""
+    numbers you type. -> (status, message, ids to cancel now — [] unless you pressed "Cancel … in SFA now")"""
     LIVE.set(lanes=[_lane(f"WhatsApp · you look ({day})", ["open", "you"])], phase="whatsapp")
     LIVE.lane(0, status="running", started=time.time())
     LIVE.step(0, "open", "active")
@@ -681,23 +692,25 @@ def _browse(st, day, chats):
         LIVE.step(0, "open", "done")
         LIVE.step(0, "you", "active")
         return await BW.browse(page, day, chats, lambda m, lv="info": _log(m, lv, "WhatsApp"), LIVE.cancelled,
-                               reader=crop_reader(st))
+                               reader=crop_reader(st), dry=dry)
     res = _wa(fn, False)
     if res.get("stopped"):
         raise Cancelled()
     if not res.get("done"):
         LIVE.step(0, "you", "skipped")
         LIVE.lane(0, status="done", message="Closed without sending numbers.")
-        return "done", "Closed WhatsApp — no numbers were sent." if not res.get("timeout") else \
-            "Nothing was sent within an hour, so WhatsApp was closed."
+        return "done", ("Closed WhatsApp — no numbers were sent." if not res.get("timeout") else
+                        "Nothing was sent within an hour, so WhatsApp was closed."), []
     ids, problems = BS.add_browsed(res["entries"], day)
     LIVE.step(0, "you", "done")
     LIVE.lane(0, status="done", message=f"{len(ids)} number(s) received.")
-    msg = f"{len(ids)} invoice number(s) from WhatsApp are ready — tick them and press Cancel selected invoices."
+    now = bool(res.get("now")) and bool(ids)
+    msg = (f"{len(ids)} invoice number(s) from WhatsApp." if now else
+           f"{len(ids)} invoice number(s) from WhatsApp are ready — tick them and press Cancel selected invoices.")
     if problems:
         msg += " Not added: " + "; ".join(problems) + "."
     LIVE.set(browse_ids=ids)
-    return "done", msg
+    return "done", msg, (ids if now else [])
 
 
 def crop_reader(st=None):
@@ -734,13 +747,13 @@ def crop_reader(st=None):
     return read
 
 
-def _review(ids=None):
+def _review(ids=None, dry=False):
     """'Check them in WhatsApp': WhatsApp goes to each unclear photo in turn; the numbers you type there approve them.
     ids: these requests (else every photo waiting for its number). -> (status, message)"""
     rows = [r for r in BS.query("status IN ('unreadable','approval') AND data_id<>''", order="chat, msg_date, msg_time, id")
             if ids is None or r["id"] in ids]
     if not rows:
-        return "done", "No photos are waiting for you to check."
+        return "done", "No photos are waiting for you to check.", []
     items = [{"id": r["id"], "chat": r["chat"], "data_id": r["data_id"], "day": r["msg_date"], "time": r["msg_time"],
               "sender": r["sender"], "read": r["invoice_read"], "guess": r["invoice_no"] or "", "terr": r["territory_text"]}
              for r in rows]
@@ -752,14 +765,14 @@ def _review(ids=None):
         LIVE.step(0, "open", "done")
         LIVE.step(0, "you", "active")
         return await BW.review(page, items, lambda m, lv="info": _log(m, lv, "WhatsApp"), LIVE.cancelled,
-                               reader=crop_reader())
+                               reader=crop_reader(), dry=dry)
     res = _wa(fn, False)
     if res.get("stopped"):
         raise Cancelled()
     if not res.get("done"):
         LIVE.step(0, "you", "skipped")
         LIVE.lane(0, status="done", message="Closed without sending numbers.")
-        return "done", "Closed WhatsApp — nothing was changed."
+        return "done", "Closed WhatsApp — nothing was changed.", []
     approved, skipped, problems = [], 0, []
     for k, v in (res.get("values") or {}).items():
         rid = int(k)
@@ -780,7 +793,7 @@ def _review(ids=None):
     msg = f"{len(approved)} photo(s) now have their number and are ready to cancel" + (f", {skipped} skipped" if skipped else "") + "."
     if problems:
         msg += " Not changed: " + "; ".join(problems) + "."
-    return "done", msg
+    return "done", msg, (approved if res.get("now") else [])
 
 
 def _summary_text(s, dry):
