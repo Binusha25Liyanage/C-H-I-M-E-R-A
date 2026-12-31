@@ -244,7 +244,7 @@ function openAppAbout() {
           <div class="aa-card ${st}"><div class="aa-card-head"><span class="aa-ic">${aboutSvg(ic)}</span><b>${t}</b><span class="aa-badge ${badge[st][1]}">${badge[st][0]}</span></div>
             <p>${d}</p></div>`).join("")}</div>`).join("")}
       <p class="aa-legend"><span class="aa-badge b-built">BUILT</span> in use &nbsp; <span class="aa-badge b-beta">BETA</span> built and tested, awaiting first live runs &nbsp; <span class="aa-badge b-planned">PLANNED</span> not active yet</p>
-      <div class="aa-foot">Crafted by Binusha &middot; Full-Stack Software Engineer &middot; <button class="link-btn" onclick="closeModal();switchView('about')">About &amp; Support</button></div>
+      <div class="aa-foot">Crafted by Binusha Liyanage &middot; Full-Stack Software Engineer &middot; <button class="link-btn" onclick="closeModal();switchView('about')">About &amp; Support</button></div>
     </div>`, footer: "" });
   document.querySelectorAll(".aw-tab").forEach(t => t.onclick = () => aboutSelectFlow(t.dataset.f));
   aboutSelectFlow("reports");
@@ -252,3 +252,20 @@ function openAppAbout() {
   ABOUT.timer = setInterval(aboutTick, 2600);
 }
 window.openAppAbout = openAppAbout;
+
+
+// The About & Support screen: the work areas (from ABOUT_SERVICES, so they stay up to date) and the counts
+function renderAboutPage() {
+  const box = document.getElementById("ab-areas");
+  if (!box) return;
+  const icons = { "Reports": "report", "Automation & delivery": "bot", "Distribution": "truck", "Outlets & routes": "map", "Control & app": "layers" };
+  const working = list => list.filter(x => x[2] !== "planned").length;      // planned ones aren't counted yet
+  box.innerHTML = ABOUT_SERVICES.map(([group, list]) => {
+    const n = working(list), planned = list.length - n;
+    return `<button class="ab-area" type="button" onclick="openAppAbout()" title="See the ${group} services">
+      <span class="ab-ic">${aboutSvg(icons[group] || (list[0] && list[0][0]) || "grid", 18)}</span>
+      <span><b>${group}</b><small>${n ? `${n} service${n === 1 ? "" : "s"}` : ""}${n && planned ? " · " : ""}${planned ? `${planned} planned` : ""}</small></span></button>`; }).join("");
+  document.getElementById("ab-n-services").textContent = ABOUT_SERVICES.reduce((n, [, l]) => n + working(l), 0);
+  document.getElementById("ab-n-areas").textContent = ABOUT_SERVICES.filter(([, l]) => working(l)).length;
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", renderAboutPage); else renderAboutPage();
