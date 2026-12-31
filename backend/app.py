@@ -12,6 +12,8 @@ bridge from api.py so JavaScript in that page can call real Python code.
 import logging
 import os
 import sys
+import threading
+import time
 
 
 def _quiet_console():
@@ -162,14 +164,62 @@ def bring_to_front():
         hwnd = user32.FindWindowW(None, APP_TITLE)
         if not hwnd:
             return False
-        if user32.IsIconic(hwnd):
-            user32.ShowWindow(hwnd, 9)          # SW_RESTORE
-        user32.keybd_event(0x12, 0, 0, 0)       # a tap of Alt lets this process hand the focus over
-        user32.SetForegroundWindow(hwnd)
-        user32.keybd_event(0x12, 0, 2, 0)
+        come_to_front(None, tries=2)            # restored, on top of the other apps, with the keyboard
         return True
     except Exception:
         return False
+
+
+def _own_hwnd(window=None):
+    """Chimera's window handle: from pywebview (WinForms), else by its title."""
+    import ctypes
+    try:
+        h = window.native.Handle.ToInt64() if window is not None and getattr(window, "native", None) is not None else 0
+        if h:
+            return h
+    except Exception:
+        pass
+    return ctypes.windll.user32.FindWindowW(None, APP_TITLE) or 0
+
+
+def come_to_front(window=None, tries=4):
+    """When Chimera opens (or restarts after Update Chimera.bat), put its window in front of every other app, like any
+    program you start. Windows only lets the app the user is using take the front, and Chimera's window appears a few
+    seconds after the click (Python is starting) — so it's lifted on top for a moment (TOPMOST, then back to normal,
+    which leaves it in front without staying 'always on top'), and given the keyboard with the same trick Windows'
+    own launcher uses (joining the input of the app in front, and a tap of Alt)."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+    HWND_TOPMOST, HWND_NOTOPMOST = wintypes.HWND(-1), wintypes.HWND(-2)
+    FLAGS = 0x0001 | 0x0002 | 0x0040                       # SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
+    for i in range(tries):
+        try:
+            hwnd = _own_hwnd(window)
+            if hwnd:
+                if user32.IsIconic(hwnd):
+                    user32.ShowWindow(hwnd, 9)               # SW_RESTORE
+                user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, FLAGS)
+                user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, FLAGS)
+                fg = user32.GetForegroundWindow()
+                mine, theirs = kernel32.GetCurrentThreadId(), user32.GetWindowThreadProcessId(fg, None)
+                joined = bool(theirs and theirs != mine and user32.AttachThreadInput(theirs, mine, True))
+                user32.keybd_event(0x12, 0, 0, 0)            # a tap of Alt: Windows then lets this app take the front
+                user32.keybd_event(0x12, 0, 2, 0)
+                user32.BringWindowToTop(hwnd)
+                user32.SetForegroundWindow(hwnd)
+                user32.SetActiveWindow(hwnd)
+                if joined:
+                    user32.AttachThreadInput(theirs, mine, False)
+                if user32.GetForegroundWindow() == hwnd:
+                    return True
+        except Exception as e:
+            logging.info("Bringing Chimera to the front: %s", e)
+        time.sleep(0.4 + 0.3 * i)
+    return False
 
 
 def set_app_identity():
@@ -388,6 +438,8 @@ def _main():
     if hasattr(window.events, "before_show"):
         window.events.before_show += lambda: center_window(window)
     window.events.shown += lambda: (center_window_now(window), style_title_bar(window), set_window_icon(window))
+    # ...and in front of whatever else is open, like any app you start
+    window.events.shown += lambda: threading.Thread(target=come_to_front, args=(window,), daemon=True).start()
     # Closing the window stops Chimera's own runs and frees the run lock, so the
     # next run doesn't report "Another SFA run is already in progress".
     window.events.closing += lambda: api._on_window_closing()
