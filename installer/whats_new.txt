@@ -1,0 +1,7 @@
+# What's new — shown in the setup before and after it installs. Edit it before each "Build Chimera Setup.bat".
+# One line per change; lines starting with # are ignored.
+- Cancelled invoices register, with a PDF / Excel report by territory and dates
+- Leave invoices out of a daily report, territory by territory, with each territory's net amount
+- Loadings can be created and confirmed in SFA in one go
+- Bill Cancellation reads the invoice number from a screen area (Windows text recognition)
+- This setup: updates keep your data, settings, SFA login and WhatsApp session, and put everything back if anything fails

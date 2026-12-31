@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Chimera Setup</title>
+<!--
+  Chimera's setup window (installer/setup_app.py shows it; the work is in setup_engine.py).
+  1 the intro film (intro.mp4) with its sound, Skip intro
+  2 the welcome card — install / update (what stays) / reinstall / a newer one is installed
+  3 the magma bar while it works, the steps, questions, the details
+  4 done (what's new, open Chimera) or not done (what was put back)
+  Open in a browser with ?mock=update (or install, fail, busy) to see it without the setup.
+-->
+<style>
+  :root { --cream: #f1e6d2; --red: #c8102e; --ink: #fff; --muted: rgba(255,255,255,.66); --line: rgba(255,255,255,.1);
+          --glass: rgba(18, 4, 6, .58); --ok: #7be0a0; --hot: #ff7a1a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #3a0c10; color: var(--ink);
+               font: 14px/1.5 "Segoe UI", system-ui, sans-serif; user-select: none; }
+  .bg { position: fixed; inset: 0;
+        background: radial-gradient(ellipse at 20% 0%, #2a0d0f 0%, transparent 55%),
+                    linear-gradient(120deg, #3a0c10 0%, #8f0e15 45%, #b5121b 75%, #c23a42 100%); }
+  #embers { position: fixed; inset: 0; pointer-events: none; }
+  .noise { position: fixed; inset: 0; pointer-events: none; opacity: .07; mix-blend-mode: overlay;
+           background: repeating-linear-gradient(0deg, rgba(255,255,255,.5) 0 1px, transparent 1px 3px); }
+
+  /* title bar */
+  .bar { position: fixed; top: 0; left: 0; right: 0; height: 38px; display: flex; align-items: center; z-index: 30; padding-left: 16px; }
+  .bar .t { flex: 1; font-size: 12px; letter-spacing: .18em; color: rgba(255,255,255,.55); text-transform: uppercase; }
+  .bar button { width: 46px; height: 38px; border: 0; background: transparent; color: rgba(255,255,255,.75); font-size: 15px; cursor: pointer; }
+  .bar button:hover { background: rgba(255,255,255,.1); color: #fff; }
+  .bar button.x:hover { background: #e81123; }
+
+  /* intro film */
+  #intro { position: fixed; inset: 0; z-index: 20; background: #000; transition: opacity .9s ease; }
+  #intro video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  #intro.gone { opacity: 0; pointer-events: none; }
+  .intro-ctl { position: absolute; right: 18px; bottom: 16px; display: flex; gap: 8px; }
+  .chip { border: 1px solid rgba(255,255,255,.28); background: rgba(0,0,0,.35); color: #fff; border-radius: 999px; padding: 6px 14px;
+          font: 600 12px "Segoe UI", sans-serif; letter-spacing: .06em; cursor: pointer; backdrop-filter: blur(6px); }
+  .chip:hover { background: rgba(0,0,0,.6); border-color: rgba(255,255,255,.6); }
+
+  /* layout */
+  .main { position: fixed; inset: 38px 0 0 0; display: grid; grid-template-columns: 360px 1fr; gap: 10px; padding: 8px 34px 30px 26px;
+          opacity: 0; transition: opacity .6s ease .1s; }
+  .main.on { opacity: 1; }
+  .brand { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding-bottom: 20px; }
+  .lg-wrap { position: relative; width: 210px; height: 210px; border-radius: 50%; }
+  .lg-wrap > img { width: 100%; height: 100%; border-radius: 50%; display: block; object-fit: cover;
+                   box-shadow: 0 18px 60px rgba(0,0,0,.45), 0 0 0 6px rgba(255,255,255,.08); }
+  .lg-neon { position: absolute; inset: 0; border-radius: 50%; opacity: 0; pointer-events: none;
+             background: radial-gradient(circle at 50% 45%, #2a0a0e 0%, #140406 72%);
+             box-shadow: 0 0 0 2px rgba(255,60,75,.85), 0 0 22px 4px rgba(255,30,50,.6), inset 0 0 26px rgba(255,30,50,.4); }
+  .lg-neon i { position: absolute; inset: 8%; background: #ff5a69; filter: drop-shadow(0 0 3px rgba(255,80,95,.95)) drop-shadow(0 0 9px rgba(255,40,60,.7));
+               -webkit-mask: url(chimera-logo-mono.png) center / contain no-repeat; mask: url(chimera-logo-mono.png) center / contain no-repeat; }
+  .lg-wrap.neon .lg-neon { opacity: 1; }
+  .lg-wrap.neon .lg-neon.dim { opacity: .55; }
+  .lg-slice { position: absolute; inset: 0; pointer-events: none; }
+  .lg-slice img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
+  .lg-slice.m { filter: sepia(1) saturate(8) hue-rotate(290deg); mix-blend-mode: screen; }
+  .lg-slice.c { filter: sepia(1) saturate(8) hue-rotate(140deg); mix-blend-mode: screen; }
+  .name { margin: 26px 0 4px; font-size: 27px; font-weight: 800; letter-spacing: .3em; padding-left: .3em; white-space: nowrap; transition: color .1s; }
+  .name.neon { color: #ffe9eb; text-shadow: 0 0 2px #fff, 0 0 6px #ff2d3f, 0 0 14px #ff2d3f, 0 0 26px rgba(255,20,40,.75); }
+  .name.gl { text-shadow: -2px 0 rgba(0,230,255,.9), 2px 0 rgba(255,0,150,.9); }
+  .sub { color: var(--muted); letter-spacing: .12em; font-size: 12.5px; text-transform: uppercase; }
+  .ver { margin-top: 14px; display: inline-flex; gap: 8px; align-items: center; font-size: 12.5px; color: rgba(255,255,255,.8); }
+  .ver b { background: rgba(0,0,0,.28); border: 1px solid var(--line); padding: 3px 10px; border-radius: 999px; font-weight: 600; }
+
+  .card { position: relative; align-self: center; height: 100%; max-height: 540px; background: var(--glass); border: 1px solid var(--line);
+          border-radius: 18px; padding: 26px 30px; box-shadow: 0 24px 70px rgba(0,0,0,.4); backdrop-filter: blur(10px); overflow: hidden;
+          display: flex; flex-direction: column; }
+  .screen { display: none; flex-direction: column; height: 100%; animation: sIn .45s cubic-bezier(.2,.8,.2,1) both; }
+  .screen.on { display: flex; }
+  @keyframes sIn { from { opacity: 0; transform: translateY(10px); } }
+  h1 { margin: 0 0 6px; font-size: 25px; font-weight: 700; letter-spacing: .01em; }
+  h1 .arrow { color: var(--hot); margin: 0 6px; }
+  p.lead { margin: 0 0 16px; color: var(--muted); }
+  .keep { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; margin: 2px 0 14px; padding: 12px 14px; border-radius: 12px;
+          background: rgba(0,0,0,.22); border: 1px solid var(--line); font-size: 13px; }
+  .keep div::before { content: "✓"; color: var(--ok); font-weight: 700; margin-right: 8px; }
+  .k-title { font-size: 11.5px; letter-spacing: .14em; text-transform: uppercase; color: rgba(255,255,255,.5); margin: 4px 0 6px; }
+  ul.new { margin: 0 0 12px; padding: 0 0 0 2px; list-style: none; max-height: 120px; overflow: auto; }
+  ul.new li { padding: 3px 0 3px 22px; position: relative; color: rgba(255,255,255,.88); }
+  ul.new li::before { content: ""; position: absolute; left: 4px; top: 10px; width: 7px; height: 7px; border-radius: 50%;
+                      background: radial-gradient(circle, #ffd27a, #ff6a00); box-shadow: 0 0 8px #ff6a00; }
+  label.tick { display: flex; align-items: center; gap: 10px; margin: 4px 0; cursor: pointer; color: rgba(255,255,255,.88); }
+  label.tick input { appearance: none; width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid rgba(255,255,255,.45); margin: 0; display: grid; place-items: center; cursor: pointer; }
+  label.tick input:checked { background: var(--red); border-color: #ff4d5e; }
+  label.tick input:checked::after { content: "✓"; color: #fff; font-size: 12px; font-weight: 800; }
+  .where { font-size: 12px; color: rgba(255,255,255,.5); margin-top: 8px; word-break: break-all; }
+  .grow { flex: 1; }
+  .btns { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+  .btn { border: 1px solid rgba(255,255,255,.25); background: transparent; color: #fff; border-radius: 10px; padding: 10px 16px; font: 600 14px "Segoe UI", sans-serif;
+         cursor: pointer; letter-spacing: .02em; white-space: nowrap; }
+  .btn:hover { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.5); }
+  .btn.go { border: 0; padding: 11px 22px; position: relative; overflow: hidden; color: #fff;
+            background: linear-gradient(180deg, #ff4b2b 0%, #c8102e 55%, #8f0e15 100%);
+            box-shadow: 0 6px 22px rgba(255, 60, 20, .35), inset 0 1px 0 rgba(255,255,255,.35); }
+  .btn.go:hover { filter: brightness(1.1); }
+  .btn.go::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,.35) 50%, transparent 70%);
+                   transform: translateX(-120%); animation: shine 3.2s ease-in-out infinite 1s; }
+  @keyframes shine { 40%, 100% { transform: translateX(120%); } }
+  .btn[disabled] { opacity: .45; pointer-events: none; }
+  .note { font-size: 12.5px; color: rgba(255,255,255,.62); display: flex; gap: 8px; align-items: flex-start; }
+  .note::before { content: "🛡"; }
+
+  /* progress */
+  .pct-row { display: flex; align-items: baseline; justify-content: space-between; margin: 4px 0 8px; }
+  .pct { font-size: 40px; font-weight: 800; letter-spacing: -.02em; line-height: 1;
+         background: linear-gradient(180deg, #fff3b0, #ffb000 45%, #ff4500); -webkit-background-clip: text; background-clip: text; color: transparent;
+         filter: drop-shadow(0 0 12px rgba(255,90,0,.45)); font-variant-numeric: tabular-nums; }
+  .eta { color: var(--muted); font-size: 12.5px; }
+  .magma { position: relative; height: 30px; border-radius: 15px; padding: 3px; margin-bottom: 12px;
+           background: linear-gradient(180deg, #0b0506, #1d0b0c); box-shadow: inset 0 2px 6px rgba(0,0,0,.8), 0 0 0 1px rgba(255,255,255,.07), 0 0 30px rgba(255,70,0,.12); }
+  .magma canvas { width: 100%; height: 100%; display: block; border-radius: 12px; }
+  .now { min-height: 22px; font-size: 13.5px; color: #ffd9c2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 12px; }
+  .steps { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; }
+  .st { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 10px; color: rgba(255,255,255,.5); font-size: 13px;
+        border: 1px solid transparent; }
+  .st .ic { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid rgba(255,255,255,.25); flex: none; display: grid; place-items: center; font-size: 11px; }
+  .st.active { color: #fff; background: rgba(255,90,0,.1); border-color: rgba(255,120,40,.35); }
+  .st.active .ic { border: 2px solid rgba(255,140,40,.3); border-top-color: #ffb000; animation: spin .8s linear infinite; }
+  .st.done { color: rgba(255,255,255,.86); } .st.done .ic { background: #2e9e5b; border-color: #2e9e5b; } .st.done .ic::after { content: "✓"; color: #fff; font-weight: 800; }
+  .st.skipped .ic { border-style: dashed; } .st.skipped .ic::after { content: "–"; }
+  .st.failed { color: #ffb3b3; } .st.failed .ic { background: #e5484d; border-color: #e5484d; } .st.failed .ic::after { content: "✕"; color: #fff; }
+  .st.cancelled .ic::after { content: "■"; font-size: 8px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .details-t { margin-top: 12px; font-size: 12.5px; color: rgba(255,255,255,.55); cursor: pointer; border: 0; background: none; padding: 0; text-align: left; }
+  .details-t:hover { color: #fff; }
+  pre.log { display: none; flex: 1; min-height: 70px; margin: 8px 0 0; padding: 10px 12px; border-radius: 10px; background: rgba(0,0,0,.4); border: 1px solid var(--line);
+            color: rgba(255,255,255,.72); font: 11.5px/1.45 Consolas, monospace; overflow: auto; white-space: pre-wrap; user-select: text; }
+  pre.log.on { display: block; }
+
+  /* question */
+  .q { position: absolute; inset: 0; z-index: 5; display: none; align-items: center; justify-content: center; padding: 26px;
+       background: rgba(10, 2, 3, .72); backdrop-filter: blur(4px); }
+  .q.on { display: flex; animation: sIn .3s ease both; }
+  .q-box { width: 100%; background: linear-gradient(180deg, #2a0c0f, #1a0708); border: 1px solid rgba(255,120,60,.35); border-radius: 14px; padding: 20px 22px;
+           box-shadow: 0 20px 60px rgba(0,0,0,.6), 0 0 40px rgba(255,60,0,.12); }
+  .q-box h2 { margin: 0 0 8px; font-size: 18px; }
+  .q-box .btns { flex-wrap: wrap; }
+  .q-box p { margin: 0; color: rgba(255,255,255,.8); white-space: pre-wrap; font-size: 13.5px; max-height: 210px; overflow: auto; }
+
+  /* done / failed */
+  .big-ok { width: 74px; height: 74px; border-radius: 50%; display: grid; place-items: center; margin-bottom: 14px; font-size: 36px; font-weight: 800;
+            background: radial-gradient(circle at 50% 40%, #ffcf6b, #ff6a00 60%, #b5121b); box-shadow: 0 0 0 6px rgba(255,140,40,.15), 0 0 40px rgba(255,90,0,.55);
+            animation: pop .6s cubic-bezier(.2,1.4,.4,1) both; }
+  .big-bad { background: radial-gradient(circle at 50% 40%, #ff8a8a, #c8102e 70%); box-shadow: 0 0 0 6px rgba(255,80,80,.15), 0 0 40px rgba(255,40,40,.4); }
+  @keyframes pop { from { transform: scale(.4); opacity: 0; } }
+  .back { font-size: 13px; color: rgba(255,255,255,.78); margin: 0 0 6px; padding-left: 0; list-style: none; }
+  .back li::before { content: "↺"; color: var(--ok); margin-right: 8px; }
+  .err { font-size: 13.5px; color: #ffd0d0; margin: 0 0 10px; }
+</style>
+</head>
+<body>
+<div class="bg"></div>
+<canvas id="embers"></canvas>
+<div class="noise"></div>
+
+<div class="bar pywebview-drag-region">
+  <span class="t pywebview-drag-region">Chimera Setup</span>
+  <button title="Minimise" onclick="api('minimize')">—</button>
+  <button class="x" title="Close" onclick="tryClose()">✕</button>
+</div>
+
+<div id="intro">
+  <video id="film" src="intro.mp4" playsinline preload="auto"></video>
+  <div class="intro-ctl">
+    <button class="chip" id="mute">🔊 Sound on</button>
+    <button class="chip" id="skip">Skip intro ›</button>
+  </div>
+</div>
+
+<div class="main" id="main">
+  <div class="brand">
+    <div class="lg-wrap" id="lg"><img id="lgimg" src="chimera-logo-round.png" alt=""><span class="lg-neon"><i></i></span></div>
+    <div class="name" id="name">C H I M E R A</div>
+    <div class="sub">SFA Management System</div>
+    <div class="ver" id="ver"></div>
+  </div>
+
+  <div class="card" id="card">
+    <!-- welcome -->
+    <section class="screen" id="s-welcome">
+      <h1 id="w-title">Install Chimera</h1>
+      <p class="lead" id="w-lead"></p>
+      <div id="w-keep">
+        <div class="k-title">Stays exactly as it is</div>
+        <div class="keep">
+          <div>Your databases</div><div>Settings and SFA login</div>
+          <div>WhatsApp session</div><div>Schedules and approvals</div>
+          <div>Reports and exports</div><div>Cancelled invoices register</div>
+        </div>
+      </div>
+      <div id="w-new-wrap"><div class="k-title" id="w-new-t">What's new</div><ul class="new" id="w-new"></ul></div>
+      <div class="grow"></div>
+      <label class="tick" id="w-desk"><input type="checkbox" id="o-desk" checked> Desktop shortcut</label>
+      <div class="note" id="w-note"></div>
+      <div class="where" id="w-where"></div>
+      <div class="btns">
+        <button class="btn" onclick="tryClose()">Cancel</button>
+        <button class="btn go" id="w-go">Install</button>
+      </div>
+    </section>
+
+    <!-- working -->
+    <section class="screen" id="s-work">
+      <h1 id="p-title">Installing Chimera</h1>
+      <div class="pct-row"><div class="pct" id="pct">0%</div><div class="eta" id="eta"></div></div>
+      <div class="magma"><canvas id="lava"></canvas></div>
+      <div class="now" id="now">Starting…</div>
+      <div class="steps" id="steps"></div>
+      <button class="details-t" id="dt">▸ Show details</button>
+      <pre class="log" id="log"></pre>
+      <div class="grow"></div>
+      <div class="btns"><button class="btn" id="p-cancel" onclick="askCancel()">Cancel</button></div>
+    </section>
+
+    <!-- done -->
+    <section class="screen" id="s-done">
+      <div class="big-ok">✓</div>
+      <h1 id="d-title">Chimera is ready</h1>
+      <p class="lead" id="d-lead"></p>
+      <div id="d-new-wrap"><div class="k-title">What's new</div><ul class="new" id="d-new"></ul></div>
+      <div class="grow"></div>
+      <label class="tick"><input type="checkbox" id="o-launch" checked> Open Chimera now</label>
+      <div class="btns">
+        <button class="btn" id="d-backup" style="display:none" onclick="api('open_backup')">Open the backup</button>
+        <button class="btn go" id="d-go">Finish</button>
+      </div>
+    </section>
+
+    <!-- not done -->
+    <section class="screen" id="s-fail">
+      <div class="big-ok big-bad">!</div>
+      <h1 id="f-title">The setup didn't finish</h1>
+      <p class="err" id="f-msg"></p>
+      <div class="k-title" id="f-back-t">Put back the way it was</div>
+      <ul class="back" id="f-back"></ul>
+      <pre class="log on" id="f-detail" style="max-height:130px"></pre>
+      <div class="grow"></div>
+      <div class="btns">
+        <button class="btn" onclick="copyDetails()" id="f-copy">Copy the details</button>
+        <button class="btn" onclick="api('open_log')">Open the log</button>
+        <button class="btn" id="f-retry" onclick="begin()">Try again</button>
+        <button class="btn go" onclick="api('close')">Close</button>
+      </div>
+    </section>
+
+    <div class="q" id="q"><div class="q-box"><h2 id="q-t"></h2><p id="q-p"></p><div class="btns" id="q-b"></div></div></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const r = (a, b) => a + Math.random() * (b - a);
+const reduce = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+let INFO = null, sinceLine = 0, polling = null, startedAt = 0, lastQ = "";
+
+// ------------------------------------------------------------------ the bridge to setup_app.py (or a stand-in)
+const MOCK = new URLSearchParams(location.search).get("mock");
+function api(name, ...args) {
+  if (window.pywebview && window.pywebview.api) return window.pywebview.api[name](...args);
+  return Promise.resolve(mockApi[name] ? mockApi[name](...args) : null);
+}
+const mockApi = (() => {
+  const steps = [["check", "Checking this PC"], ["close", "Closing Chimera"], ["backup", "Backing up your data"], ["python", "Setting up Python"],
+                 ["packages", "Downloading packages"], ["files", "Installing Chimera's files"], ["upgrade", "Upgrading your databases"], ["finish", "Shortcuts and schedules"]];
+  let t0 = 0, answered = {};
+  const mode = MOCK === "install" ? "install" : "update";
+  return {
+    info: () => ({ mode, from: mode === "update" ? "1.0.3" : "", to: "1.0.4", install_dir: "C:\\Users\\Binusha\\AppData\\Local\\Programs\\Chimera",
+                   data_dir: "C:\\Users\\Binusha\\Chimera", data_exists: mode === "update",
+                   whats_new: ["Cancelled invoices register with a PDF / Excel report", "Leave invoices out of a daily report, territory by territory",
+                               "Setup updates keep your data and settings"] }),
+    start: () => { t0 = performance.now(); return { ok: true }; },
+    answer: (id, c) => { answered[id] = c; }, cancel: () => {}, minimize: () => {}, close: () => {}, finish: () => {},
+    status: () => {
+      const t = (performance.now() - t0) / 1000, speed = MOCK === "fail" ? 2.2 : 1.1;
+      const p = Math.min(1, t / 14 * speed), at = Math.min(steps.length - 1, Math.floor(p * steps.length * 1.02));
+      const q = MOCK === "busy" && at === 1 && !answered.busy ? { id: "busy", title: "Chimera is busy",
+        text: "Chimera is still running: Bill cancellation. The update starts by itself as soon as it finishes — nothing is stopped halfway.",
+        buttons: [{ id: "wait", label: "Keep waiting", primary: true }, { id: "force", label: "Stop the runs and close now" }, { id: "cancel", label: "Cancel setup" }] } : null;
+      const failed = MOCK === "fail" && at >= 6;
+      return { progress: q ? .07 : p, current: steps[at][0], message: "",
+        steps: steps.map(([id, label], i) => ({ id, label, state: failed && i === 6 ? "failed" : i < at ? (i === 3 ? "skipped" : "done") : i === at ? "active" : "pending",
+          text: i === 4 ? "Downloading playwright 1.57.0 · 35.1 MB · " + Math.round((p * 8 % 1) * 100) + "%" : i === 1 && q ? "Waiting for Chimera to finish: Bill cancellation" : label + "…" })),
+        lines: ["Collecting pandas>=2.0.0", "  Downloading pandas-2.3.3-cp314-cp314-win_amd64.whl (11.4 MB)"], line_count: 2, question: q,
+        result: failed ? { ok: false, message: "The new version couldn't open your data: bill_cancel_store: OperationalError: database is locked",
+                           detail: "Traceback (most recent call last): …", restored: ["Chimera's previous files", "your data from the backup (38 files)", "reopened Chimera"] }
+               : p >= 1 ? { ok: true, version: "1.0.4", mode, from: "1.0.3", backup: "x",
+                            whats_new: ["Cancelled invoices register with a PDF / Excel report", "Leave invoices out of a daily report, territory by territory", "Setup updates keep your data and settings"] } : null };
+    }
+  };
+})();
+
+// ------------------------------------------------------------------ embers behind everything
+(function embers() {
+  const c = $("embers"), x = c.getContext("2d"); let W, H, P = [];
+  const size = () => { W = c.width = innerWidth; H = c.height = innerHeight; };
+  size(); addEventListener("resize", size);
+  for (let i = 0; i < 46; i++) P.push(spawn(true));
+  function spawn(any) { return { x: r(0, W), y: any ? r(0, H) : H + 10, vy: r(.25, .9), vx: r(-.25, .25), s: r(.8, 2.4), a: r(.3, .9), w: r(0, 6.28) }; }
+  (function loop() {
+    x.clearRect(0, 0, W, H);
+    for (const p of P) {
+      p.y -= p.vy; p.w += .03; p.x += p.vx + Math.sin(p.w) * .3; p.a -= .0012;
+      if (p.y < -10 || p.a <= 0) Object.assign(p, spawn(false));
+      x.beginPath(); x.arc(p.x, p.y, p.s, 0, 6.28);
+      x.fillStyle = `rgba(255,${120 + p.s * 40 | 0},40,${p.a})`; x.shadowColor = "rgba(255,90,0,.9)"; x.shadowBlur = 8; x.fill();
+    }
+    requestAnimationFrame(loop);
+  })();
+})();
+
+// ------------------------------------------------------------------ the magma bar
+const LAVA = { target: 0, shown: 0, sparks: [] };
+(function lava() {
+  const c = $("lava"), x = c.getContext("2d");
+  const NW = 300, NH = 14;                                  // the lava is worked out small and drawn smooth
+  const buf = document.createElement("canvas"); buf.width = NW; buf.height = NH;
+  const bx = buf.getContext("2d"), img = bx.createImageData(NW, NH);
+  const T = 128, tile = new Float32Array(T * T);           // a tiling noise texture, layered (fbm)
+  (function bake() {
+    const g = (n) => { const a = new Float32Array(n * n); for (let i = 0; i < a.length; i++) a[i] = Math.random(); return a; };
+    let amp = 1, sum = 0;
+    for (let o = 0; o < 5; o++) {
+      const n = 4 << o, gr = g(n), cell = T / n;
+      for (let y = 0; y < T; y++) for (let xx = 0; xx < T; xx++) {
+        const fx = xx / cell, fy = y / cell, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+        const s = t => t * t * (3 - 2 * t), at = (i, j) => gr[((j % n) * n) + (i % n)];
+        const v = (at(x0, y0) * (1 - s(tx)) + at(x0 + 1, y0) * s(tx)) * (1 - s(ty)) + (at(x0, y0 + 1) * (1 - s(tx)) + at(x0 + 1, y0 + 1) * s(tx)) * s(ty);
+        tile[y * T + xx] += v * amp;
+      }
+      sum += amp; amp *= .5;
+    }
+    for (let i = 0; i < tile.length; i++) tile[i] /= sum;
+  })();
+  const samp = (u, v) => { const xi = ((u % T) + T) % T | 0, yi = ((v % T) + T) % T | 0; return tile[yi * T + xi]; };
+  // obsidian → deep red → orange → yellow → white-hot
+  const STOPS = [[0, 20, 4, 4], [.32, 90, 6, 6], [.48, 178, 18, 8], [.6, 236, 70, 0], [.74, 255, 140, 10], [.88, 255, 210, 80], [1, 255, 248, 210]];
+  const col = (v) => { for (let i = 1; i < STOPS.length; i++) if (v <= STOPS[i][0]) { const a = STOPS[i - 1], b = STOPS[i], t = (v - a[0]) / (b[0] - a[0]);
+    return [a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]; } return STOPS[STOPS.length - 1].slice(1); };
+  let W = 0, H = 0;
+  function size() { const b = c.getBoundingClientRect(); W = c.width = Math.max(10, b.width * devicePixelRatio | 0); H = c.height = Math.max(4, b.height * devicePixelRatio | 0); }
+  new ResizeObserver(size).observe(c);
+  (function frame(now) {
+    const t = now / 1000;
+    LAVA.shown += (LAVA.target - LAVA.shown) * .06;
+    const fill = Math.max(0, Math.min(1, LAVA.shown)), fx = fill * W;
+    x.clearRect(0, 0, W, H);
+    if (fill > .002) {
+      const d = img.data, edgeCol = fill * NW;
+      for (let yy = 0; yy < NH; yy++) for (let xx = 0; xx < NW; xx++) {
+        const u = xx * 1.25 + yy * .9, w = yy * 5.2 + xx * .07;
+        const flow = samp(u - t * 14, w + t * 3) * .65 + samp(u * 1.9 + 40 - t * 7, w * 1.7 - t * 4 + 17) * .35;
+        const ridge = 1 - Math.abs(flow * 2 - 1);                               // glowing veins where the flows meet
+        const plate = samp(u * .55 - t * 3.5 + 70, w * .8 + 9);                // dark cooling crust drifting over it
+        let v = .34 + Math.pow(ridge, 4) * .72 + (flow - .5) * .35;
+        if (plate > .56) v -= Math.min(.5, (plate - .56) * 2.6) * (1 - Math.pow(ridge, 6));
+        const mid = 1 - Math.abs(yy - (NH - 1) / 2) / (NH / 2);              // hotter in the middle of the bar
+        v = v * (.78 + .3 * mid);
+        const toEdge = edgeCol - xx;                                           // the front burns white-hot
+        if (toEdge < 14) v += (14 - toEdge) / 14 * .5;
+        v += .05 * Math.sin(t * 4 + xx * .15);
+        const [R, G, B] = col(Math.max(0, Math.min(1, v)));
+        const i = (yy * NW + xx) * 4; d[i] = R; d[i + 1] = G; d[i + 2] = B; d[i + 3] = 255;
+      }
+      bx.putImageData(img, 0, 0);
+      x.save(); x.beginPath(); x.roundRect ? x.roundRect(0, 0, fx, H, H / 2) : x.rect(0, 0, fx, H); x.clip();
+      x.imageSmoothingEnabled = true; x.drawImage(buf, 0, 0, NW * fill, NH, 0, 0, fx, H);
+      const gl = x.createLinearGradient(0, 0, 0, H);                         // a shine across the top, shadow at the bottom
+      gl.addColorStop(0, "rgba(255,240,200,.35)"); gl.addColorStop(.35, "rgba(255,255,255,0)"); gl.addColorStop(1, "rgba(0,0,0,.35)");
+      x.fillStyle = gl; x.fillRect(0, 0, fx, H); x.restore();
+      const eg = x.createRadialGradient(fx, H / 2, 0, fx, H / 2, H * .9);    // the glowing front
+      eg.addColorStop(0, "rgba(255,250,220,.9)"); eg.addColorStop(.35, "rgba(255,150,30,.45)"); eg.addColorStop(1, "rgba(255,60,0,0)");
+      x.fillStyle = eg; x.fillRect(fx - H * .9, 0, H * 1.8, H);
+      if (!reduce() && LAVA.target < 1 && Math.random() < .55)
+        LAVA.sparks.push({ x: fx - r(0, H), y: r(H * .2, H * .8), vx: r(-.6, 1.6) * devicePixelRatio, vy: r(-1.8, -.4) * devicePixelRatio, a: 1, s: r(.6, 1.6) * devicePixelRatio });
+    }
+    LAVA.sparks = LAVA.sparks.filter(s => (s.a -= .035) > 0);
+    for (const s of LAVA.sparks) { s.x += s.vx; s.y += s.vy; s.vy += .03;
+      x.fillStyle = `rgba(255,${200 * s.a + 40 | 0},${60 * s.a | 0},${s.a})`; x.fillRect(s.x, s.y, s.s, s.s); }
+    requestAnimationFrame(frame);
+  })(0);
+})();
+
+// ------------------------------------------------------------------ the Neon glitch (as in the app's sidebar logo)
+const GL = { neon: false, busy: false, timer: null };
+function glitch(to, done) {
+  const wrap = $("lg"), logo = $("lgimg"), title = $("name");
+  if (GL.busy) return; GL.busy = true;
+  const slices = ["m", "c", "", "m"].map(cls => { const s = document.createElement("span"); s.className = "lg-slice " + cls;
+    const im = document.createElement("img"); im.src = logo.src; s.appendChild(im); wrap.appendChild(s); return s; });
+  const neon = wrap.querySelector(".lg-neon"), text = "C H I M E R A", letters = text.split(""), pool = "CHIMERA█▓▒/\\<>";
+  wrap.classList.add("neon");
+  const t0 = performance.now(), DUR = 560; let last = 0;
+  const tick = (now) => {
+    const p = (now - t0) / DUR;
+    if (now - last >= 83) {                                     // 12 fps — choppy on purpose
+      last = now;
+      const want = to ? p : 1 - p, top = r(0, 70) * (1 - want), h = r(15, 30) + want * 60;
+      neon.style.clipPath = `inset(${top}% 0 ${Math.max(0, 100 - top - h)}% 0)`;
+      neon.style.transform = `translate(${r(-6, 6) * (1 - p)}px, 0)`;
+      title.classList.toggle("neon", Math.random() < want + .15);
+      slices.forEach(s => { const st = r(0, 85), sh = r(8, 28);
+        s.style.clipPath = `inset(${st}% 0 ${Math.max(0, 100 - st - sh)}% 0)`;
+        s.style.transform = `translate(${r(-8, 8) * (1 - p)}px, ${r(-2, 2)}px)`; s.style.opacity = Math.random() < .55 ? 1 : 0; });
+      logo.style.transform = `translate(${r(-3, 3)}px, 0)`;
+      title.classList.toggle("gl", Math.random() < .7);
+      title.style.transform = `translateX(${r(-4, 4) * (1 - p)}px)`;
+      title.textContent = letters.map(ch => ch !== " " && Math.random() < .22 ? pool[Math.floor(r(0, pool.length))] : ch).join("");
+    }
+    if (p < 1) return requestAnimationFrame(tick);
+    slices.forEach(s => s.remove()); logo.style.transform = ""; title.style.transform = ""; title.classList.remove("gl"); title.textContent = text;
+    neon.style.clipPath = ""; neon.style.transform = "";
+    GL.neon = to; wrap.classList.toggle("neon", to); title.classList.toggle("neon", to); GL.busy = false; if (done) done();
+  };
+  requestAnimationFrame(tick);
+}
+function glitchLoop() {
+  clearTimeout(GL.timer);
+  GL.timer = setTimeout(() => { if (reduce() || document.hidden) return glitchLoop(); glitch(!GL.neon, glitchLoop); }, GL.neon ? r(5000, 9000) : r(7000, 13000));
+}
+(function flicker() {                                           // a neon tube is never perfectly steady
+  setTimeout(() => { if (GL.neon && !GL.busy && !reduce()) { const n = document.querySelector(".lg-neon"); n.classList.add("dim"); $("name").style.opacity = .7;
+    setTimeout(() => { n.classList.remove("dim"); $("name").style.opacity = ""; }, r(60, 140)); } flicker(); }, r(900, 2600));
+})();
+
+// ------------------------------------------------------------------ 1 the intro film
+const film = $("film");
+function endIntro() {
+  if ($("intro").classList.contains("gone")) return;
+  $("intro").classList.add("gone");
+  $("main").classList.add("on");
+  setTimeout(() => { try { film.pause(); } catch (e) {} glitch(true, () => setTimeout(() => glitch(false, glitchLoop), 900)); }, 500);
+}
+$("skip").onclick = endIntro;
+$("mute").onclick = () => { film.muted = !film.muted; $("mute").textContent = film.muted ? "🔇 Sound off" : "🔊 Sound on"; };
+film.addEventListener("ended", () => setTimeout(endIntro, 700));
+film.addEventListener("error", endIntro);
+function playIntro() {
+  if (MOCK && new URLSearchParams(location.search).get("intro") !== "1") return endIntro();
+  film.play().catch(() => { film.muted = true; $("mute").textContent = "🔇 Sound off"; film.play().catch(endIntro); });
+  setTimeout(endIntro, 40000);                                   // never stuck on the film
+}
+
+// ------------------------------------------------------------------ 2 welcome
+function show(id) { document.querySelectorAll(".screen").forEach(s => s.classList.toggle("on", s.id === id)); }
+function fillList(ul, items) { ul.innerHTML = ""; (items || []).forEach(t => { const li = document.createElement("li"); li.textContent = t; ul.appendChild(li); }); }
+async function welcome() {
+  INFO = await api("info");
+  const m = INFO.mode, to = INFO.to, from = INFO.from;
+  $("ver").innerHTML = m === "update" ? `<b>${from}</b> → <b>${to}</b>` : `<b>Version ${to}</b>`;
+  $("w-where").textContent = "Installs to " + INFO.install_dir + "  ·  your data stays in " + INFO.data_dir;
+  fillList($("w-new"), INFO.whats_new);
+  $("w-new-wrap").style.display = INFO.whats_new && INFO.whats_new.length ? "" : "none";
+  $("w-keep").style.display = m === "install" && !INFO.data_exists ? "none" : "";
+  $("w-desk").style.display = m === "install" ? "" : "none";
+  const go = $("w-go");
+  if (m === "install") {
+    $("w-title").textContent = `Install Chimera ${to}`;
+    $("w-lead").textContent = INFO.data_exists ? "Chimera's data from before is on this PC — it will be used as it is."
+      : "Chimera and everything it needs are downloaded and set up for you. It takes a few minutes; Google Chrome is all this PC needs.";
+    $("w-note").textContent = "Nothing needs administrator rights. Uninstall any time from Settings › Apps.";
+    go.textContent = "Install";
+  } else if (m === "update") {
+    $("w-title").innerHTML = `Update Chimera <span class="arrow">${from} →</span>${to}`;
+    $("w-lead").textContent = "Only Chimera's program files and changed packages are replaced. If Chimera is open, it closes by itself when its runs finish.";
+    $("w-note").textContent = "Your data is backed up first. If anything goes wrong, the setup puts the old version and your data back.";
+    go.textContent = "Update now";
+  } else if (m === "repair") {
+    $("w-title").textContent = `Chimera ${to} is already installed`;
+    $("w-lead").textContent = "Reinstall it to repair missing or broken files and packages. Your data stays as it is.";
+    $("w-note").textContent = "Your data is backed up first.";
+    go.textContent = "Reinstall";
+  } else {
+    $("w-title").textContent = "A newer Chimera is installed";
+    $("w-lead").textContent = `This PC has Chimera ${from}, newer than this setup (${to}). Installing an older version over it could damage your data, so the setup won't — nothing was changed.`;
+    $("w-keep").style.display = "none"; $("w-note").textContent = ""; go.textContent = "Close"; go.onclick = () => api("close");
+    show("s-welcome"); return;
+  }
+  go.onclick = begin;
+  show("s-welcome");
+}
+
+// ------------------------------------------------------------------ 3 working
+async function begin() {
+  const m = INFO.mode;
+  $("p-title").textContent = m === "update" ? `Updating Chimera to ${INFO.to}` : m === "repair" ? `Reinstalling Chimera ${INFO.to}` : `Installing Chimera ${INFO.to}`;
+  $("log").textContent = ""; sinceLine = 0; LAVA.target = 0; LAVA.shown = 0; lastQ = "";
+  show("s-work");
+  glitch(!GL.neon);
+  await api("start", { desktop: $("o-desk").checked });
+  startedAt = Date.now();
+  clearInterval(polling); polling = setInterval(poll, 180);
+}
+function renderSteps(steps) {
+  const box = $("steps");
+  if (!box.children.length) steps.forEach(s => { const d = document.createElement("div"); d.className = "st"; d.id = "st-" + s.id;
+    d.innerHTML = `<span class="ic"></span><span>${s.label}</span>`; box.appendChild(d); });
+  steps.forEach(s => { const d = $("st-" + s.id); d.className = "st " + s.state; d.title = s.text || ""; });
+}
+async function poll() {
+  const s = await api("status", sinceLine);
+  if (!s) return;
+  renderSteps(s.steps);
+  LAVA.target = s.progress;
+  $("pct").textContent = Math.floor(s.progress * 100) + "%";
+  const cur = s.steps.find(x => x.state === "active");
+  if (cur) $("now").textContent = cur.text || cur.label;
+  const el = (Date.now() - startedAt) / 1000;
+  $("eta").textContent = s.progress > .08 && s.progress < .99 ? "about " + Math.max(1, Math.round(el / s.progress * (1 - s.progress) / 60)) + " min left" : "";
+  if (s.lines && s.lines.length) { const log = $("log"); log.textContent += s.lines.join("\n") + "\n"; sinceLine = s.line_count; log.scrollTop = log.scrollHeight; }
+  question(s.question);
+  if (s.result) { clearInterval(polling); polling = null; LAVA.target = s.result.ok ? 1 : LAVA.target; setTimeout(() => finished(s.result), s.result.ok ? 900 : 300); }
+}
+function question(q) {
+  const box = $("q");
+  if (!q) { if (lastQ) { box.classList.remove("on"); lastQ = ""; } return; }
+  if (q.id + q.text === lastQ) return;
+  lastQ = q.id + q.text;
+  $("q-t").textContent = q.title; $("q-p").textContent = q.text;
+  const b = $("q-b"); b.innerHTML = "";
+  q.buttons.slice().reverse().forEach(btn => { const e = document.createElement("button"); e.className = "btn" + (btn.primary ? " go" : "");
+    e.textContent = btn.label; e.onclick = () => { api("answer", q.id, btn.id); box.classList.remove("on"); lastQ = q.id + q.text + "#answered"; }; b.appendChild(e); });
+  box.classList.add("on");
+}
+window.askCancel = function () {
+  if (!$("s-work").classList.contains("on") || !polling) return tryClose();
+  const box = $("q"); lastQ = "cancel";
+  $("q-t").textContent = "Cancel the setup?";
+  $("q-p").textContent = INFO.mode === "install" ? "Nothing will be installed." : `Chimera ${INFO.from} and your data stay exactly as they were — anything already changed is put back.`;
+  const b = $("q-b"); b.innerHTML = "";
+  [["Cancel setup", false, () => { api("cancel"); $("now").textContent = "Cancelling and putting things back…"; }], ["Keep going", true, () => {}]].forEach(([t, go, fn]) => {
+    const e = document.createElement("button"); e.className = "btn" + (go ? " go" : ""); e.textContent = t; e.onclick = () => { box.classList.remove("on"); lastQ = ""; fn(); }; b.appendChild(e); });
+  box.classList.add("on");
+};
+function tryClose() { if (polling) return askCancel(); api("close"); }
+$("dt").onclick = () => { const on = $("log").classList.toggle("on"); $("dt").textContent = (on ? "▾ Hide" : "▸ Show") + " details"; };
+
+// ------------------------------------------------------------------ 4 done / not done
+function finished(res) {
+  $("q").classList.remove("on");
+  if (res.ok) {
+    $("d-title").textContent = `Chimera ${res.version} is ready`;
+    $("d-lead").textContent = res.mode === "update" ? `Updated from ${res.from}. Your data, settings, SFA login, WhatsApp session and schedules are as they were.`
+      : res.mode === "repair" ? "Reinstalled. Your data is as it was." : "Installed. Open it from the Start menu or the desktop shortcut.";
+    fillList($("d-new"), res.whats_new); $("d-new-wrap").style.display = res.whats_new && res.whats_new.length ? "" : "none";
+    $("d-backup").style.display = res.backup ? "" : "none";
+    $("d-go").onclick = () => api("finish", $("o-launch").checked);
+    show("s-done"); glitch(true);
+  } else {
+    $("f-title").textContent = res.cancelled ? "The setup was cancelled" : "The setup didn't finish";
+    $("f-msg").textContent = res.message;
+    fillList($("f-back"), res.restored || []);
+    $("f-back-t").style.display = $("f-back").children.length ? "" : "none";
+    $("f-detail").textContent = res.detail || "";
+    $("f-detail").style.display = res.detail ? "" : "none"; $("f-copy").style.display = res.detail ? "" : "none";
+    show("s-fail");
+  }
+}
+function copyDetails() { navigator.clipboard && navigator.clipboard.writeText($("f-msg").textContent + "\n\n" + $("f-detail").textContent); }
+
+// ------------------------------------------------------------------ go
+function boot() { welcome().then(playIntro); }
+if (window.pywebview && window.pywebview.api) boot();
+else { let booted = false; addEventListener("pywebviewready", () => { if (!booted) { booted = true; boot(); } });
+       setTimeout(() => { if (!booted && !window.pywebview) { booted = true; boot(); } }, 1500); }
+</script>
+</body>
+</html>

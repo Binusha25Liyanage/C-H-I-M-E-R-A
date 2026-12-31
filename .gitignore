@@ -5,6 +5,9 @@ __pycache__/
 # PyInstaller output
 build/
 dist/
+Output/
+installer/_cache/
+installer/_stage/
 *.spec
 
 # Local / editor

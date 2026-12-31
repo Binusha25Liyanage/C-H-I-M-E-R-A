@@ -12,7 +12,10 @@ Chimera, and closes the old window. It takes a few seconds.
 Files (in %USERPROFILE%\\Chimera\\data):
   running.json         the open Chimera writes {pid, at} every 2 s, so the .bat can tell whether it's open
   update_request.json  the .bat asks for a restart
-  update_status.json   what the open Chimera is doing about it (waiting for a run / restarting)
+  update_status.json   what the open Chimera is doing about it (waiting for a run / restarting / closing)
+  close_request.json   Chimera's setup (installer/setup_engine.py) asks it to CLOSE for an update — the same wait for
+                       runs, but no restart: the setup installs, then starts the new Chimera itself.
+                       {"force": true} = the user pressed "Stop the runs and close now" in the setup.
 """
 import json
 import logging
@@ -26,6 +29,7 @@ DATA_DIR = os.path.join(os.path.expanduser("~"), "Chimera", "data")
 RUNNING = os.path.join(DATA_DIR, "running.json")
 REQUEST = os.path.join(DATA_DIR, "update_request.json")
 STATUS = os.path.join(DATA_DIR, "update_status.json")
+CLOSE_REQUEST = os.path.join(DATA_DIR, "close_request.json")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.path.join(ROOT, "backend", "app.py")
 BEAT_S = 2
@@ -176,6 +180,23 @@ def _restart(api, window):
         os._exit(0)
 
 
+def _close_for_setup(api, window, version):
+    _write(STATUS, {"state": "closing", "for": "close", "at": time.time(), "pid": os.getpid()})
+    _notice(window, f"Chimera {version} is being installed — Chimera closes now and opens again when it's done."
+            if version else "Chimera is being updated — it closes now and opens again when it's done.")
+    logging.info("Setup: closing for the update to %s", version or "a new version")
+    time.sleep(1.2)                                        # long enough to read the note
+    try:
+        api._on_window_closing()                           # stops its runs cleanly and frees the run lock
+    except Exception:
+        pass
+    _remove(RUNNING)
+    try:
+        window.destroy()
+    except Exception:
+        os._exit(0)
+
+
 def watch(api, window):
     """Started by app.py: the heartbeat, and the restart when Update Chimera.bat asks for one."""
     started = time.time()
@@ -184,6 +205,21 @@ def watch(api, window):
         waiting_since = None
         while True:
             _write(RUNNING, {"pid": os.getpid(), "at": time.time(), "root": ROOT})
+            close = _read(CLOSE_REQUEST)
+            if close and close.get("at", 0) > started - 5:
+                busy = [] if close.get("force") else _busy()
+                if busy:
+                    _write(STATUS, {"state": "waiting", "for": "close", "at": time.time(), "busy": busy})
+                    _notice(window, f"Chimera {close.get('to', '')} is ready to install — Chimera closes for it when "
+                                    "this finishes: " + ", ".join(busy) + ".")
+                else:
+                    _remove(CLOSE_REQUEST)
+                    _close_for_setup(api, window, close.get("to", ""))
+                    return
+                time.sleep(BEAT_S)
+                continue
+            elif close:
+                _remove(CLOSE_REQUEST)
             req = _read(REQUEST)
             if req and req.get("at", 0) > started - 5:
                 busy = _busy()
