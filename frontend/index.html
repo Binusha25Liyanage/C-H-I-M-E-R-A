@@ -1484,7 +1484,13 @@
             <div class="card ab-dev">
               <div class="ab-label">Designed &amp; developed by</div>
               <div class="ab-person">
-                <div class="ab-avatar" aria-hidden="true">BL</div>
+                <div class="ab-photo-wrap">
+                  <button class="ab-avatar" id="ab-avatar" type="button" title="Click to choose a photo, or drop one here">
+                    <span class="ab-initials">BL</span><img id="ab-photo" alt="Binusha Liyanage" hidden>
+                    <span class="ab-photo-hover"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>Change</span>
+                  </button>
+                  <button class="ab-photo-remove link-btn" id="ab-photo-remove" type="button" hidden>Remove photo</button>
+                </div>
                 <div>
                   <h2 class="ab-name">Binusha Liyanage</h2>
                   <div class="ab-role">Full-Stack Software Engineer</div>

@@ -640,6 +640,29 @@ class Api:
             return sfa_automation.log_text(s)
         return automation_store.get_run_log(int(run_id)) or "No log was kept for this run (runs before this update)."
 
+    # About & Support: the developer photo (profile_photo.py)
+    def get_profile_photo(self):
+        import profile_photo
+        return profile_photo.get()
+
+    def pick_profile_photo(self):
+        import profile_photo
+        window = self._win or (webview.windows[0] if webview.windows else None)
+        if window is None:
+            return {"ok": False, "message": "No window to open the file picker from."}
+        picked = window.create_file_dialog(webview.OPEN_DIALOG, file_types=profile_photo.TYPES)
+        if not picked:
+            return {"ok": False, "cancelled": True, "message": ""}
+        return profile_photo.set_from_file(picked[0] if isinstance(picked, (list, tuple)) else picked)
+
+    def save_profile_photo(self, data_url):
+        import profile_photo
+        return profile_photo.set_from_data(data_url)
+
+    def remove_profile_photo(self):
+        import profile_photo
+        return profile_photo.remove()
+
     def copy_text(self, text):
         """Clipboard fallback when the window's own clipboard isn't available."""
         try:

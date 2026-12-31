@@ -269,3 +269,40 @@ function renderAboutPage() {
   document.getElementById("ab-n-areas").textContent = ABOUT_SERVICES.filter(([, l]) => working(l)).length;
 }
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", renderAboutPage); else renderAboutPage();
+
+
+// The developer photo: click it to choose a picture, or drop one on it; "Remove photo" goes back to BL
+function abShowPhoto(r) {
+  if (!r || !r.ok) { if (r && r.message) abPhotoMsg(r.message); return; }
+  const img = document.getElementById("ab-photo"), initials = document.querySelector("#ab-avatar .ab-initials");
+  if (!img) return;
+  img.hidden = !r.src; if (r.src) img.src = r.src;
+  if (initials) initials.hidden = !!r.src;
+  document.getElementById("ab-photo-remove").hidden = !r.custom;
+}
+function abPhotoMsg(text) {
+  const b = document.getElementById("ab-photo-remove"); if (!b) return;
+  const old = b.textContent, wasHidden = b.hidden; b.hidden = false; b.textContent = text; b.disabled = true;
+  setTimeout(() => { b.textContent = old; b.disabled = false; b.hidden = wasHidden; }, 3500);
+}
+function abPhotoSetup() {
+  const av = document.getElementById("ab-avatar");
+  if (!av || av.dataset.ready) return;
+  av.dataset.ready = "1";
+  const api = () => (window.pywebview && window.pywebview.api) || null;
+  const load = () => { const a = api(); if (a && a.get_profile_photo) a.get_profile_photo().then(abShowPhoto).catch(() => {}); };
+  if (api()) load(); else window.addEventListener("pywebviewready", load, { once: true });
+  av.onclick = async () => { const a = api(); if (!a) return; abShowPhoto(await a.pick_profile_photo()); };
+  document.getElementById("ab-photo-remove").onclick = async () => { const a = api(); if (a) abShowPhoto(await a.remove_profile_photo()); };
+  ["dragenter", "dragover"].forEach(t => av.addEventListener(t, e => { e.preventDefault(); av.classList.add("drop"); }));
+  ["dragleave", "drop"].forEach(t => av.addEventListener(t, () => av.classList.remove("drop")));
+  av.addEventListener("drop", e => {
+    e.preventDefault();
+    const f = [...(e.dataTransfer && e.dataTransfer.files || [])].find(x => /^image\//.test(x.type));
+    if (!f) return abPhotoMsg("Drop a picture (JPG, PNG or WEBP).");
+    const rd = new FileReader();
+    rd.onload = async () => { const a = api(); if (a) abShowPhoto(await a.save_profile_photo(rd.result)); };
+    rd.readAsDataURL(f);
+  });
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", abPhotoSetup); else abPhotoSetup();
