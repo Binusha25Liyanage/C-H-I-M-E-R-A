@@ -240,6 +240,19 @@ class ReadingTest(unittest.TestCase):
         with mock.patch.object(SCR, "_winrt", return_value=None), mock.patch.object(SCR.sys, "platform", "win32"), \
              mock.patch.object(SCR, "_powershell", return_value=""):
             self.assertIn("can't be reached", SCR.available()[1])
+        # a sideways photo: Windows reads nothing the first way round, the number once it's turned
+        seen = []
+
+        async def once(data):
+            from PIL import Image
+            seen.append(Image.open(io.BytesIO(data)).size)
+            return "INV/1000/503/23/502/000918" if len(seen) == 2 else ""
+        from PIL import Image
+        tall = io.BytesIO(); Image.new("RGB", (40, 400), (255, 255, 255)).save(tall, "PNG")
+        with mock.patch.object(SCR, "available", return_value=(True, "")), mock.patch.object(SCR, "_ocr_once", once):
+            text = asyncio.run(SCR.windows_ocr(tall.getvalue()))
+        self.assertEqual(SCR.invoice_in(text)[0], "INV/1000/503/23/502/000918")
+        self.assertGreater(seen[0][0], seen[0][1])              # a tall box is tried turned on its side first
 
     def test_photo_without_date_takes_the_next_day(self):
         """A photo bubble with no copy header before any date chip gets the day of the message after it."""

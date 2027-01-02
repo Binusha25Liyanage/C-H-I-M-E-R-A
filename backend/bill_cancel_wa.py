@@ -849,14 +849,42 @@ async def _handle_crop(page, reader, log):
     except Exception as e:
         log(f"Couldn't read the area you marked: {e}", "warn")
         return {"target": req["target"], "inv": "", "text": "", "note": f"Couldn't read it: {e}"}
-    try:
-        import screen_text as SCR
-        inv, cleaned = SCR.invoice_in(text)
-    except ImportError:
-        cleaned = " ".join((text or "").split())
-        import bill_cancel_store
-        inv = bill_cancel_store.norm_invoice(cleaned)
-    note = (f"Read by {how} — check it." if inv else
+    def find(t):
+        try:
+            import screen_text as SCR
+            return SCR.invoice_in(t)
+        except ImportError:
+            c = " ".join((t or "").split())
+            import bill_cancel_store
+            return bill_cancel_store.norm_invoice(c), c
+    inv, cleaned = find(text)
+    whole = False
+    if not inv:
+        # the box missed part of the number (a sideways photo marked across): read the whole open photo, every way up
+        box = await page.evaluate("""() => {
+          const vis = e => { const r = e.getBoundingClientRect(); return r.width > 200 && r.height > 200 && r.bottom > 0 && r.right > 0; };
+          const imgs = [...document.querySelectorAll('img')].filter(i => !i.closest('#chimera-panel, #chimera-review') && vis(i));
+          const big = imgs.sort((a, b) => b.getBoundingClientRect().width * b.getBoundingClientRect().height
+                                        - a.getBoundingClientRect().width * a.getBoundingClientRect().height)[0];
+          if (!big) return null; const r = big.getBoundingClientRect();
+          return {x: Math.max(0, r.left), y: Math.max(0, r.top), width: Math.min(innerWidth, r.right) - Math.max(0, r.left),
+                  height: Math.min(innerHeight, r.bottom) - Math.max(0, r.top)}; }""")
+        if box and box["width"] > 50 and box["height"] > 50:
+            await page.evaluate("() => document.querySelectorAll('#chimera-panel, #chimera-review').forEach(b => b.style.visibility = 'hidden')")
+            try:
+                await page.wait_for_timeout(60)
+                full = await page.screenshot(clip=box)
+            finally:
+                await page.evaluate("() => document.querySelectorAll('#chimera-panel, #chimera-review').forEach(b => b.style.visibility = '')")
+            try:
+                text2, how2 = await reader(full)
+                inv2, cleaned2 = find(text2)
+                if inv2:
+                    inv, cleaned, how, whole = inv2, cleaned2, how2, True
+            except Exception as e:
+                log(f"Couldn't read the whole photo either: {e}", "warn")
+    note = (f"Read from the whole photo by {how} — check it." if inv and whole else
+            f"Read by {how} — check it." if inv else
             f"Read by {how}: “{cleaned[:60]}” — no whole invoice number in it. Mark just the number, bigger, or type it." if cleaned else
             f"{how} found no text there — mark the number again, or type it.")
     log(f"✂ {('read ' + inv) if inv else 'no invoice number'} ({how}).")

@@ -111,12 +111,15 @@ def _ocr_by_powershell(data):
     return "\n".join(l.strip() for l in out.splitlines() if l.strip())
 
 
-def _bigger(png):
-    """Small crops read better at 2-3x size, on white."""
+def _bigger(png, turn=0):
+    """Small crops read better at 2-3x size, on white. turn: degrees to rotate first (counter-clockwise)."""
     try:
         from PIL import Image
         im = Image.open(io.BytesIO(png)).convert("RGB")
-        k = 3 if im.height < 60 else 2 if im.height < 160 else 1
+        if turn:
+            im = im.rotate(turn, expand=True)
+        short = min(im.width, im.height)
+        k = 3 if short < 60 else 2 if short < 160 else 1
         if k > 1:
             im = im.resize((im.width * k, im.height * k), Image.LANCZOS)
         out = io.BytesIO()
@@ -127,11 +130,30 @@ def _bigger(png):
 
 
 async def windows_ocr(png):
-    """PNG bytes -> the text Windows reads in it (lines joined with newlines). Raises RuntimeError with a plain reason."""
+    """PNG bytes -> the text Windows reads in it (lines joined with newlines). Raises RuntimeError with a plain reason.
+    Windows only reads text that runs left to right, so a photo taken sideways (the invoice number running up or down
+    the screen) or upside down is also read turned a quarter, three quarters and half way round — the first reading
+    that holds an invoice number wins, otherwise the one with the most text."""
     ok, why = available()
     if not ok:
         raise RuntimeError(why)
-    data = _bigger(png)
+    best = ""
+    try:
+        from PIL import Image
+        w, h = Image.open(io.BytesIO(png)).size
+    except Exception:
+        w, h = 1, 0
+    turns = (270, 90, 0, 180) if h > w * 1.3 else (0, 270, 90, 180)       # tall box: the number probably runs sideways
+    for turn in turns:
+        text = await _ocr_once(_bigger(png, turn))
+        if invoice_in(text)[0]:
+            return text
+        if len(text.strip()) > len(best.strip()):
+            best = text
+    return best
+
+
+async def _ocr_once(data):
     if _winrt():
         try:
             return await _ocr_by_winrt(data)
